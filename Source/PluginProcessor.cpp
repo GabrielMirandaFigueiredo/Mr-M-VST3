@@ -1,0 +1,285 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+using namespace juce;
+
+namespace {
+std::unique_ptr<AudioParameterFloat> floatParam(const char* id, const char* name,
+                                                float min, float max, float def,
+                                                float skew = 1.0f) {
+    return std::make_unique<AudioParameterFloat>(
+        ParameterID{id, 1}, name, NormalisableRange<float>(min, max, 0.0f, skew), def);
+}
+std::unique_ptr<AudioParameterBool> boolParam(const char* id, const char* name, bool def) {
+    return std::make_unique<AudioParameterBool>(ParameterID{id, 1}, name, def);
+}
+std::unique_ptr<AudioParameterChoice> choiceParam(const char* id, const char* name,
+                                                  StringArray choices, int def) {
+    return std::make_unique<AudioParameterChoice>(ParameterID{id, 1}, name, choices, def);
+}
+}  // namespace
+
+AudioProcessorValueTreeState::ParameterLayout MrMProcessor::createLayout() {
+    AudioProcessorValueTreeState::ParameterLayout layout;
+    const StringArray waves{"Triangle", "Tri/Saw", "Sawtooth", "Square", "Pulse 29%", "Pulse 15%"};
+    // No osc 3 a posicao 2 e serra invertida, como no original.
+    const StringArray waves3{"Triangle", "Reverse Saw", "Sawtooth", "Square", "Pulse 29%", "Pulse 15%"};
+    const StringArray ranges{"LO", "32'", "16'", "8'", "4'", "2'"};
+
+    // Controllers
+    layout.add(floatParam("tune", "Tune (cents)", -250.0f, 250.0f, 0.0f));
+    layout.add(floatParam("glide", "Glide (s)", 0.0f, 10.0f, 0.05f, 0.2f));
+    layout.add(boolParam("glideOn", "Glide On", false));
+    // MODULATION MIX mistura as fontes: 0 = osc 3, 1 = noise.
+    // A quantidade de modulacao vem da mod wheel (0 = nada).
+    layout.add(floatParam("modMix", "Modulation Mix", 0.0f, 1.0f, 0.0f));
+    // Sem LFO dedicado e sem skin, inclusive na automacao: quem modula e o
+    // osc 3. Estado antigo com "lfoRate"/"skin" carrega sem quebrar: o
+    // APVTS ignora IDs desconhecidos ao restaurar (verificado no ciclo 2).
+    layout.add(boolParam("oscModOn", "Oscillator Modulation", false));
+    layout.add(boolParam("osc3Control", "Osc-3 Keyboard Control", true));
+
+    // Oscillator bank
+    for (int i = 1; i <= 3; ++i) {
+        auto n = String(i);
+        layout.add(choiceParam(("wave" + n).toRawUTF8(), ("Osc " + n + " Waveform").toRawUTF8(),
+                               i == 3 ? waves3 : waves, 2));
+        layout.add(choiceParam(("range" + n).toRawUTF8(), ("Osc " + n + " Range").toRawUTF8(), ranges, i == 3 ? 3 : 2));
+        if (i > 1)
+            layout.add(floatParam(("detune" + n).toRawUTF8(), ("Osc " + n + " Frequency (cents)").toRawUTF8(),
+                                  -700.0f, 700.0f, i == 2 ? 6.0f : 0.0f));
+    }
+
+    // Mixer
+    for (int i = 1; i <= 3; ++i) {
+        auto n = String(i);
+        layout.add(floatParam(("level" + n).toRawUTF8(), ("Osc " + n + " Volume").toRawUTF8(),
+                              0.0f, 1.0f, i == 3 ? 0.0f : 0.8f));
+        layout.add(boolParam(("on" + n).toRawUTF8(), ("Osc " + n + " On").toRawUTF8(), i != 3));
+    }
+    // Id "drive" mantido (estado/automacao/editor), mas e o volume do
+    // external input (0-10, como no painel): alimenta a entrada de audio
+    // externa e, sem sinal externo, o feedback da saida (truque classico).
+    // Saturacao emerge dos niveis do mixer; nao ha knob de drive.
+    layout.add(floatParam("drive", "External Input Volume", 0.0f, 10.0f, 0.0f));
+    layout.add(floatParam("noiseLevel", "Noise Volume", 0.0f, 1.0f, 0.0f));
+    layout.add(boolParam("noiseOn", "Noise On", false));
+    layout.add(boolParam("noisePink", "Noise Pink (off = White)", false));
+
+    // Modifiers - filter
+    layout.add(floatParam("cutoff", "Cutoff Frequency (Hz)", 10.0f, 20000.0f, 900.0f, 0.22f));
+    layout.add(floatParam("emphasis", "Emphasis", 0.0f, 1.0f, 0.25f));
+    // Service manual 5.17: contour no maximo leva o filtro de 440 Hz a
+    // ~35 kHz = ~6,3 oitavas (a spec resumida diz 0-4; vale a calibracao).
+    layout.add(floatParam("contour", "Amount of Contour (oct)", 0.0f, 6.3f, 3.0f));
+    // Tempos = constante de tempo RC do circuito (attack mira 1,86x o pico).
+    layout.add(floatParam("fAttack", "Filter Attack (s)", 0.001f, 10.0f, 0.003f, 0.2f));
+    layout.add(floatParam("fDecay", "Filter Decay (s)", 0.004f, 35.0f, 0.12f, 0.2f));
+    layout.add(floatParam("fSustain", "Filter Sustain", 0.0f, 1.0f, 0.25f));
+    layout.add(boolParam("filterModOn", "Filter Modulation", false));
+    layout.add(boolParam("keyControl1", "Keyboard Control 1", true));
+    layout.add(boolParam("keyControl2", "Keyboard Control 2", false));
+
+    // Modifiers - loudness contour
+    layout.add(floatParam("aAttack", "Loudness Attack (s)", 0.001f, 10.0f, 0.003f, 0.2f));
+    layout.add(floatParam("aDecay", "Loudness Decay (s)", 0.004f, 35.0f, 0.10f, 0.2f));
+    layout.add(floatParam("aSustain", "Loudness Sustain", 0.0f, 1.0f, 0.85f));
+    layout.add(boolParam("decayOn", "Decay On (release = decay)", true));
+
+    // Output / extras
+    layout.add(floatParam("volume", "Volume", 0.0f, 1.0f, 0.8f));
+    // VOLUME do PHONES: parametro proprio (antes os dois knobs VOLUME do
+    // OUTPUT dividiam "volume" e giravam juntos). No original ele atenua
+    // so o jack de fone e nao mexe na saida principal; como o plugin
+    // renderiza uma saida unica, o parametro existe/gira/salva estado
+    // mas nao afeta o audio (ciclo 4; ate a v0.6 era atenuador em serie
+    // normalizado em 0,8). Default 0,8, igual ao do principal: estado
+    // antigo no default (ou sem este ID) carrega sem salto de nivel.
+    // Ver Engine.h (outputGain).
+    layout.add(floatParam("volumePhones", "Phones Volume", 0.0f, 1.0f, 0.8f));
+    layout.add(boolParam("mainOn", "Main Output On", true));
+    layout.add(boolParam("a440", "A-440 Reference", false));
+    layout.add(floatParam("drift", "Analog Drift (cents)", 0.0f, 12.0f, 2.5f));
+    layout.add(floatParam("velocity", "Velocity Amount", 0.0f, 1.0f, 0.0f));
+    layout.add(boolParam("legato", "Legato", true));
+    layout.add(choiceParam("mode", "Mode", {"Mono", "Poly", "Unison"}, 0));
+    layout.add(floatParam("unisonDetune", "Unison Detune (cents)", 0.0f, 50.0f, 14.0f));
+    layout.add(boolParam("extOn", "External Input On", false));
+    layout.add(boolParam("power", "Power", true));
+    return layout;
+}
+
+MrMProcessor::MrMProcessor()
+    : AudioProcessor(BusesProperties()
+                         .withInput("External Input", AudioChannelSet::stereo(), true)
+                         .withOutput("Output", AudioChannelSet::stereo(), true)),
+      // ID de estado mantido como "MiniMoogState" (nome interno antigo)
+      // para nao quebrar presets/estado salvos antes da renomeacao p/ Mr. M.
+      apvts(*this, nullptr, "MiniMoogState", createLayout()) {}
+
+float MrMProcessor::getFloat(const char* id) const {
+    return apvts.getRawParameterValue(id)->load();
+}
+bool MrMProcessor::getBool(const char* id) const { return getFloat(id) > 0.5f; }
+int MrMProcessor::getChoice(const char* id) const { return (int)std::lround(getFloat(id)); }
+
+mrm::Params MrMProcessor::readParams() {
+    mrm::Params p;
+    // LO = -48 st (4 oitavas abaixo do 8'); ver docs/referencias-sonoras.md.
+    static const double rangeSemis[] = {-48.0, -24.0, -12.0, 0.0, 12.0, 24.0};
+    for (int i = 0; i < 3; ++i) {
+        auto n = String(i + 1);
+        p.wave[i] = getChoice(("wave" + n).toRawUTF8());
+        p.rangeSemis[i] = rangeSemis[jlimit(0, 5, getChoice(("range" + n).toRawUTF8()))];
+        p.oscLevel[i] = getBool(("on" + n).toRawUTF8()) ? getFloat(("level" + n).toRawUTF8()) : 0.0;
+    }
+    p.detuneCents = {{0.0, getFloat("detune2"), getFloat("detune3")}};
+    p.noiseLevel = getBool("noiseOn") ? getFloat("noiseLevel") : 0.0;
+    p.noisePink = getBool("noisePink");
+    p.extOn = getBool("extOn");
+    p.extLevel = jlimit(0.0, 1.0, getFloat("drive") / 10.0);
+
+    p.cutoffHz = getFloat("cutoff");
+    p.resonance = getFloat("emphasis");
+    p.contourOctaves = getFloat("contour");
+    p.keyTrack = (getBool("keyControl1") ? 1.0 / 3.0 : 0.0)
+               + (getBool("keyControl2") ? 2.0 / 3.0 : 0.0);
+
+    // DECAY switch: on = os dois contours soltam na taxa do decay de cada
+    // um; off = release curtissimo (~15 ms) nos dois.
+    bool decayOn = getBool("decayOn");
+    p.filterEnv = {getFloat("fAttack"), getFloat("fDecay"), getFloat("fSustain"),
+                   decayOn ? getFloat("fDecay") : 0.015};
+    p.ampEnv = {getFloat("aAttack"), getFloat("aDecay"), getFloat("aSustain"),
+                decayOn ? getFloat("aDecay") : 0.015};
+
+    p.glideSeconds = getBool("glideOn") ? getFloat("glide") : 0.0;
+    p.legato = getBool("legato");
+    p.tuneCents = getFloat("tune");
+    p.driftCents = getFloat("drift");
+    p.modMix = getFloat("modMix");
+    p.oscModOn = getBool("oscModOn");
+    p.filterModOn = getBool("filterModOn");
+    p.osc3Keyboard = getBool("osc3Control");
+    p.velocityAmount = getFloat("velocity");
+    // Saida crua: quem combina POWER/MAIN OUTPUT/VOLUME principal (e
+    // aplica o mesmo ganho ao A-440) e o motor, via outputGain().
+    // volumePhones e repassado p/ o estado/knob, mas o motor o ignora
+    // no ganho da saida principal (atenuador so do jack de fone).
+    p.volume = getFloat("volume");
+    p.volumePhones = getFloat("volumePhones");
+    p.mainOn = getBool("mainOn");
+    p.powerOn = getBool("power");
+    p.a440On = getBool("a440");
+    p.mode = getChoice("mode");
+    p.unisonDetuneCents = getFloat("unisonDetune");
+    return p;
+}
+
+void MrMProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
+    currentSampleRate = sampleRate;
+    engine.prepare(sampleRate);
+    monoBuffer.assign((size_t)jmax(1, samplesPerBlock), 0.0f);
+    extBuffer.assign((size_t)jmax(1, samplesPerBlock), 0.0f);
+}
+
+bool MrMProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
+    auto out = layouts.getMainOutputChannelSet();
+    auto in = layouts.getMainInputChannelSet();
+    // Entrada externa mono/estereo, ou desativada (standalone sem entrada
+    // habilitada e hosts que nao roteiam audio p/ instrumento nao quebram:
+    // sem sinal externo, vale o feedback normalizado).
+    bool inOk = in.isDisabled() || in == AudioChannelSet::mono()
+             || in == AudioChannelSet::stereo();
+    return inOk && (out == AudioChannelSet::mono() || out == AudioChannelSet::stereo());
+}
+
+void MrMProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midi) {
+    ScopedNoDenormals noDenormals;
+    keyboardState.processNextMidiBuffer(midi, 0, buffer.getNumSamples(), true);
+    engine.setParams(readParams());
+    engine.setPitchBend(uiPitchBend.load() * 7.0);  // +-7 semitons, como o original
+    engine.setModWheel(uiModWheel.load());
+
+    const int numSamples = buffer.getNumSamples();
+    if ((int)monoBuffer.size() < numSamples) monoBuffer.assign((size_t)numSamples, 0.0f);
+    if ((int)extBuffer.size() < numSamples) extBuffer.assign((size_t)numSamples, 0.0f);
+
+    // Captura a entrada externa ANTES de escrever a saida (mesmo buffer):
+    // estereo vira mono pela media, como o jack mono do original.
+    std::fill(extBuffer.begin(), extBuffer.begin() + numSamples, 0.0f);
+    if (auto* inBusPtr = getBus(true, 0); inBusPtr != nullptr && inBusPtr->isEnabled()) {
+        auto inBus = getBusBuffer(buffer, true, 0);
+        int inCh = inBus.getNumChannels();
+        for (int ch = 0; ch < inCh; ++ch) {
+            const float* src = inBus.getReadPointer(ch);
+            for (int i = 0; i < numSamples; ++i)
+                extBuffer[(size_t)i] += src[i] / (float)inCh;
+        }
+    }
+
+    int pos = 0;
+    auto renderUntil = [&](int end) {
+        if (end > pos) {
+            engine.process(monoBuffer.data() + pos, extBuffer.data() + pos, end - pos);
+            pos = end;
+        }
+    };
+
+    for (const auto meta : midi) {
+        renderUntil(jlimit(0, numSamples, meta.samplePosition));
+        const auto msg = meta.getMessage();
+        if (msg.isNoteOn())
+            engine.noteOn(msg.getNoteNumber(), msg.getFloatVelocity());
+        else if (msg.isNoteOff())
+            engine.noteOff(msg.getNoteNumber());
+        else if (msg.isPitchWheel())
+            engine.setPitchBend((msg.getPitchWheelValue() - 8192) / 8192.0 * 7.0);
+        else if (msg.isController() && msg.getControllerNumber() == 1)
+            engine.setModWheel(msg.getControllerValue() / 127.0);
+        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+            engine.allNotesOff();
+    }
+    renderUntil(numSamples);
+    // O A-440 nao e mais somado aqui: ele vive no motor, no caminho de
+    // saida principal (sujeito a POWER, MAIN OUTPUT e VOLUME principal;
+    // nao ao VOLUME do PHONES, como no original).
+
+    // OVERLOAD: envelope do drive do caminho externo (depois do volume do
+    // external input, antes do switch), normalizado p/ 1,0 = limiar da
+    // lampada; o editor le overloadLevel > 1,0. Nao e nivel de saida.
+    overloadLevel.store((float)engine.overloadLevel());
+
+    auto outBus = getBusBuffer(buffer, false, 0);
+    for (int ch = 0; ch < outBus.getNumChannels(); ++ch)
+        outBus.copyFrom(ch, 0, monoBuffer.data(), numSamples);
+}
+
+AudioProcessorEditor* MrMProcessor::createEditor() {
+    return new MrMEditor(*this);
+}
+
+void MrMProcessor::getStateInformation(MemoryBlock& destData) {
+    if (auto xml = apvts.copyState().createXml())
+        copyXmlToBinary(*xml, destData);
+}
+
+void MrMProcessor::setStateInformation(const void* data, int sizeInBytes) {
+    // Estado antigo pode trazer "skin"/"lfoRate" (removidos no ciclo 2):
+    // o APVTS ignora IDs desconhecidos (setNewState so aplica parametros
+    // do layout atual), e aqui os nos inertes sao removidos p/ nao
+    // persistirem nem no estado salvo. O restante carrega normalmente.
+    if (auto xml = getXmlFromBinary(data, sizeInBytes)) {
+        if (xml->hasTagName(apvts.state.getType())) {
+            for (int i = xml->getNumChildElements() - 1; i >= 0; --i) {
+                auto* child = xml->getChildElement(i);
+                if (child->hasTagName("PARAM")
+                    && apvts.getParameter(child->getStringAttribute("id")) == nullptr)
+                    xml->removeChildElement(child, true);
+            }
+            apvts.replaceState(ValueTree::fromXml(*xml));
+        }
+    }
+}
+
+AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new MrMProcessor(); }
