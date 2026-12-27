@@ -5,15 +5,20 @@
 O **Mr. M** é um sintetizador virtual (VST3 + standalone) inspirado nos
 sintetizadores analógicos monofônicos clássicos de 3 osciladores dos anos
 1970, feito do zero em C++17 + JUCE 8. O painel reproduz as proporções e
-os controles do equipamento de referência (1280×760): gabinete de
-madeira, Controllers, Oscillator Bank, Mixer, Modifiers (Filter +
-Loudness Contour), Output, faixa de madeira com plaqueta, teclado de 44
-teclas clicável, rodas de pitch/mod e jacks decorativos de footswitch.
+os controles do equipamento de referência: gabinete de nogueira em
+perspectiva leve vista de cima, Controllers, Oscillator Bank, Mixer,
+Modifiers (Filter + Loudness Contour), Output, faixa de madeira com
+plaqueta **Mr. M** (com a versão gravada embaixo do nome), teclado de
+44 teclas clicável, rodas de pitch/mod e jacks decorativos de
+footswitch. A janela é **redimensionável** (arraste o canto, proporção
+fixa, de 0,65× a 1,6× do tamanho padrão 1280×860; o tamanho fica salvo
+no estado do plugin).
 
-A **única adição** ao painel original é o switch **MODE**
-(Mono/Poly/Unison) em Controllers, no mesmo tamanho e plástico dos
-demais switches. Não há menu de presets, folha de patch nem seletor de
-visual — nem na automação da DAW. Alguns parâmetros extras (drift,
+As adições ao painel original são o switch **MODE** (Mono/Poly/Unison)
+em Controllers, no mesmo tamanho e plástico dos demais switches, e a
+**barra superior discreta** de presets + **Check for Updates** (ver
+[Presets](#presets) e [Atualizações](#atualizações-check-for-updates)).
+Não há folha de patch nem seletor de visual. Alguns parâmetros extras (drift,
 velocity, legato, detune do unison) existem só na automação, com
 valores padrão fiéis ao comportamento clássico.
 
@@ -33,6 +38,8 @@ valores padrão fiéis ao comportamento clássico.
   - [Modifiers](#modifiers)
   - [Output e Power](#output-e-power)
   - [Rodas, GLIDE/DECAY e teclado](#rodas-glidedecay-e-teclado)
+- [Presets](#presets)
+- [Atualizações (Check for Updates)](#atualizações-check-for-updates)
 - [Modulação explicada](#modulação-explicada)
 - [Receitas práticas de timbre](#receitas-práticas-de-timbre)
 - [MIDI e automação](#midi-e-automação)
@@ -177,18 +184,27 @@ Cada fonte tem **VOLUME** (0–10) e switch **ON**:
   altos somados saturam o mixer de forma emergente (compressão e
   harmônicos), como no original: subir tudo para 10 não é só "mais
   alto", muda o timbre.
-- **EXTERNAL INPUT VOLUME** + switch — entrada de áudio externa real:
-  roteie áudio da DAW para a entrada do plugin (no REAPER, envie o
-  áudio de outra track para os canais de entrada da track do Mr. M) e
-  ligue o switch para esse áudio passar pelo filtro e pelo envelope de
-  volume, junto com os osciladores. **Sem sinal externo**, a entrada
-  recebe de volta a própria saída do plugin (feedback, o truque
-  clássico do cabo de saída para a entrada): subir o volume com o
-  switch ligado engorda e satura o som — cuidado com realimentação
-  excessiva em volumes altos.
+- **EXTERNAL INPUT VOLUME** + switch — entrada de áudio externa real,
+  com pré-amplificador de ganho alto que satura (como o original). O
+  switch **nasce ligado com o volume em 0**: o som inicial não muda e
+  girar o knob funciona de cara. Com o switch desligado, o knob não
+  faz nada no áudio (só mexe na lâmpada OVERLOAD) — se "não acontece
+  nada", confira o switch. Roteie áudio da DAW para a entrada do
+  plugin (no REAPER, envie o áudio de outra track para os canais de
+  entrada da track do Mr. M) para esse áudio passar pelo filtro e pelo
+  envelope de volume, junto com os osciladores: em 1–3 ele entra
+  limpo, de 3 para cima o pré satura progressivamente e em 10 está
+  bem distorcido. **Sem sinal externo**, a entrada recebe de volta a
+  própria saída do plugin (feedback, o truque clássico do cabo de
+  saída para a entrada): subir o volume engorda e satura o som de
+  forma óbvia já no meio do curso (3 = encorpa, 5 = saturação clara,
+  7–10 = grito controlado, podendo auto-sustentar com o filtro
+  aberto) — baixe o VOLUME principal se começar a apitar.
 - **OVERLOAD** (lampadinha) — acende quando o nível do caminho externo
-  (depois do volume, antes do switch) passa do limiar, indicando
-  saturação forte desse caminho. Não é medidor de saída.
+  (depois do volume, antes do switch) passa do limiar, indicando que
+  o pré-amplificador está entrando em saturação. Suba o volume até ela
+  piscar nos picos para achar o ponto de sujeira. Não é medidor de
+  saída.
 - **NOISE VOLUME** + switch + seletor **WHITE/PINK** — gerador de
   ruído branco (brilhante) ou rosa (mais grave, -3 dB/oitava), para
   vento, percussão, sopro e como fonte de modulação.
@@ -254,19 +270,109 @@ de baixo):
 ![Teclado e rodas](docs/images/teclado-rodas.svg)
 
 - **PITCH** (roda esquerda) — pitch bend de ±7 semitons, com retorno
-  ao centro ao soltar (arraste com o mouse). Via MIDI, a roda do seu
-  controlador faz o mesmo.
+  ao centro ao soltar (arraste com o mouse; a rodinha do mouse não mexe
+  nela, para o bend não ficar preso fora do centro). Via MIDI, a roda
+  do seu controlador faz o mesmo — e a roda da tela acompanha o
+  controlador (estado único: vale o último que mexeu, mouse ou MIDI).
 - **MOD.** (roda direita) — quantidade de modulação (0 = nada). Fica
-  onde você deixar. Via MIDI é o CC1 (mod wheel).
+  onde você deixar; **duplo clique zera**. Via MIDI é o CC1 (mod
+  wheel), também refletido na tela.
 - **GLIDE** (switch branco) — liga o portamento ajustado no knob
   GLIDE de Controllers. No modo Mono, notas ligadas (legato) deslizam
   sem redisparar os envelopes.
 - **DECAY** (switch branco) — ligado: release dos envelopes segue o
   DECAY TIME de cada um; desligado: release curtíssimo.
 - **Teclado de 44 teclas** (Fá a Dó, MIDI 41–84) — clicável com o
-  mouse, com velocidade pela posição vertical do clique. Os jacks
+  mouse, com velocidade fixa e previsível (máxima). Os jacks
   GLIDE/DECAY ao lado são decorativos (no original, entradas de
   footswitch).
+
+## Presets
+
+A barra no topo da janela é o sistema de presets (igual no VST3 e no
+standalone):
+
+- **`<` / `>`** — preset anterior/próximo.
+- **Nome do preset** — clique para escolher por categoria (Bass, Lead,
+  Keys/Pads, FX e **Meus presets**). Passar o mouse mostra a referência
+  e a descrição do preset atual. Se você mexer em qualquer knob depois
+  de carregar, o nome ganha um **`*`** (modificado, ainda não salvo).
+- **Salvar** — salva o som atual como preset seu, com o nome que você
+  der. Salvar com o nome de um preset seu já existente sobrescreve
+  aquele arquivo.
+- **Excluir** — apaga o preset seu atual (presets de fábrica não podem
+  ser excluídos; o som continua tocando).
+- **Exportar / Importar** — arquivo `.mrmpreset` (JSON legível, também
+  aceita `.json`) para compartilhar ou fazer backup. Importar adiciona
+  o preset à sua lista (nome repetido ganha sufixo, sem sobrescrever).
+
+Os presets seus ficam na pasta de dados do usuário, fora do projeto da
+DAW, e persistem entre sessões: Windows `%APPDATA%\MrM\Presets`, macOS
+`~/Library/Application Support/MrM/Presets`, Linux `~/.config/MrM/Presets`.
+O estado salvo no projeto da DAW continua guardando os parâmetros (e o
+nome do preset atual e o tamanho da janela), como antes. Trocar de
+preset com nota soando não corta o som: os valores novos valem já no
+bloco seguinte. As rodas pitch/mod **não** fazem parte do preset (não
+são parâmetros): presets com vibrato já vêm com o oscilador 3 pronto em
+`LO` e pedem para você subir a roda **MOD.**
+
+### Presets de fábrica (30)
+
+Receitas desenhadas para os parâmetros do Mr. M a partir das referências
+abaixo — nenhum valor é folha de patch oficial, e efeitos de disco
+(reverb, chorus, compressão) não estão incluídos. Detalhes e fontes em
+[`docs/presets-referencias.md`](docs/presets-referencias.md); o banco
+editável é [`docs/presets-fabrica.json`](docs/presets-fabrica.json)
+(embutido no binário na compilação).
+
+| Categoria | Preset | Referência |
+|---|---|---|
+| Bass | Funk Lantern Bass | Parliament — 'Flash Light' (1977), Bernie Worrell |
+| Bass | Reptile Groove Bass | Herbie Hancock — 'Chameleon' (1973) |
+| Bass | Night Thrill Bass | Michael Jackson — 'Thriller' (1982), prog. Anthony Marinelli |
+| Bass | Reggae Boogie Bass | Stevie Wonder — 'Boogie On Reggae Woman' (1974) |
+| Bass | Birthday Wish Bass | Stevie Wonder — 'I Wish' (1976) |
+| Bass | Holiday Pop Bass | Madonna — 'Holiday' (1983) |
+| Bass | Disco Octave Bass | ABBA — 'Gimme! Gimme! Gimme!' (1979) e disco europeia |
+| Bass | Autobahn Motor Bass | Kraftwerk — 'Autobahn' (1974) |
+| Bass | Catherine Bass | Rick Wakeman — 'Catherine of Aragon' (1973) |
+| Bass | Sub Sine Bass | Receita clássica: filtro auto-oscilante (manual do Mr. M) |
+| Lead | Lucky Lead | Emerson, Lake & Palmer — 'Lucky Man' (1970), Keith Emerson |
+| Lead | Diamond Horn | Pink Floyd — 'Shine On You Crazy Diamond' (1975), Richard Wright |
+| Lead | Hammer Guitar Lead | Jan Hammer (Mahavishnu/Jeff Beck, anos 70) |
+| Lead | Wakeman Prog Lead | Rick Wakeman — Yes / solo (anos 70) |
+| Lead | Beginning Lead | ELP — 'From the Beginning' (1972), Keith Emerson |
+| Lead | Axel Saw Lead | Harold Faltermeyer — 'Axel F' (1984) |
+| Lead | G-Funk Whistle Lead | Dr. Dre — 'Nuthin' but a G Thang' (1992) e funk da Costa Oeste |
+| Lead | Tom Sweep Lead | Rush — 'Tom Sawyer' (1981), Geddy Lee |
+| Lead | Birdland Lead | Weather Report — 'Birdland' (1977), Joe Zawinul |
+| Lead | Machine Sweep | Pink Floyd — 'Welcome to the Machine' (1975) |
+| Keys/Pads | Warm Brass Poly | Receita clássica de brass (Sound On Sound, Synth Secrets) |
+| Keys/Pads | String Machine Pad | Cordas analógicas anos 70 (ARP String Ensemble e afins) |
+| Keys/Pads | Flute Organ Keys | Órgão/flauta eletrônica genérica anos 70 |
+| Keys/Pads | Synthwave Unison Pad | Synthwave moderno (receita do manual do Mr. M) |
+| FX | Monster Growl | Michael Jackson — 'Thriller' (1982), Anthony Marinelli |
+| FX | Marimba Pluck | Michael Jackson — 'Thriller' outro (1982), Anthony Marinelli |
+| FX | Wind Noise | Receita clássica de vento (ruído + filtro) |
+| FX | Laser Zap | Efeito sci-fi clássico (auto-oscilação + contour) |
+| FX | Feedback Growl | Truque clássico saída→entrada (manual do Mr. M) |
+| FX | Robot Mod FX | Modulação em faixa de áudio (osc 3 livre) |
+
+## Atualizações (Check for Updates)
+
+O botão **Check for Updates**, no canto direito da barra superior,
+verifica — **só quando você clica**, sem nenhuma checagem automática em
+segundo plano — se há uma release mais nova no GitHub. Se houver, ele
+mostra a versão nova e um resumo das novidades e pergunta antes de
+qualquer coisa: só com a sua confirmação ele baixa o instalador do seu
+sistema (Windows `.exe`, macOS `.pkg`, Linux `.deb`), sempre do
+repositório oficial via HTTPS, com barra de progresso, e abre o
+instalador (o Windows pede confirmação de administrador/UAC, o macOS
+abre o instalador do sistema e o Linux o gerenciador de pacotes, que
+pede sua senha). Ao final: feche a DAW para concluir a instalação e
+reabra o plugin para aplicar a atualização. Sem conexão, ele apenas
+avisa — nada é baixado nem alterado. A versão instalada está gravada na
+plaqueta, embaixo de "Mr. M".
 
 ## Modulação explicada
 
@@ -343,10 +449,13 @@ Posições de knob na escala 0–10 do painel. Comece do estado inicial
 
 ### Sujeira com feedback / entrada externa
 
-- Sem rotear áudio externo: ligue o switch do **EXTERNAL INPUT** e
-  suba o volume dele devagar (3→7). A saída realimenta a entrada,
-  saturando mixer e filtro — o OVERLOAD acende quando passa do ponto.
-  Baixe o VOLUME principal se começar a apitar.
+- Sem rotear áudio externo: o switch do **EXTERNAL INPUT** já nasce
+  ligado (volume em 0); segure uma nota grave e suba o volume dele
+  devagar (3→5→7→10). A saída realimenta a entrada, saturando o pré,
+  o mixer e o filtro — o som encorpa, escurece e ganha corpo, e o
+  OVERLOAD pisca a partir de ~4–5. Em 10, com o filtro aberto, pode
+  auto-sustentar/guitarrear; baixe o VOLUME principal ou o próprio
+  EXTERNAL INPUT se passar do ponto.
 - Com áudio externo roteado (guitarra, voz, outra track): osciladores
   desligados ou baixos, EXTERNAL ligado, e use CUTOFF/EMPHASIS e os
   envelopes como filtro wah/envelope controlado pelo teclado — o
@@ -356,16 +465,26 @@ Posições de knob na escala 0–10 do painel. Comece do estado inicial
 ## MIDI e automação
 
 **MIDI recebido:** notas (com velocidade — ver abaixo), pitch bend
-(±7 semitons), CC1/mod wheel (quantidade de modulação) e all notes
-off. No Mono vale a prioridade da nota mais grave e o single-trigger
-em legato; no Poly, até 8 vozes com roubo da mais antiga.
+(±7 semitons), CC1/mod wheel (quantidade de modulação), **CC64 (pedal
+de sustain)**, CC120 (all sound off), CC121 (reset controllers: zera
+bend/mod e solta o pedal) e CC123 (all notes off). As rodas da tela
+acompanham o controlador (estado único mouse+MIDI). No Mono vale a
+prioridade da nota mais grave e o single-trigger em legato; no Poly,
+até 8 vozes com roubo da mais antiga.
+
+**Ruído (Mixer):** para ouvir o ruído é preciso ligar o switch **ON**
+do NOISE **e** subir o **NOISE VOLUME**; o rocker vertical escolhe
+**WHITE** (metade de cima saliente) ou **PINK** (metade de baixo).
 
 **Velocidade:** por fidelidade ao original (que não tem velocity), o
 padrão ignora a força da tecla. Para usar, suba *Velocity Amount* na
 automação da DAW.
 
-**Automação:** todos os controles do painel são parâmetros
-automatizáveis da DAW (nomes em inglês, como serigrafado). Extras que
+**Automação:** todos os knobs e switches do painel são parâmetros
+automatizáveis da DAW (nomes em inglês, como serigrafado) — a exceção
+são as rodas pitch/mod, que são performance MIDI (pitch bend/CC1), não
+parâmetros. Segurar **Shift** ao arrastar um knob faz ajuste fino.
+Extras que
 só existem na automação, com padrões fiéis ao original:
 
 | Parâmetro (DAW) | Faixa | Padrão | O que faz |
@@ -383,8 +502,9 @@ Volume (0–10), Noise Volume e White/Pink, Cutoff (10 Hz–20 kHz),
 Emphasis, Amount of Contour (0–6,3 oitavas), tempos/sustain dos dois
 envelopes, Keyboard Control 1/2, Filter Modulation, Volume, Phones
 Volume (sem efeito na saída, ver Output), Main Output, A-440, Power e
-Mode (Mono/Poly/Unison). O estado completo é salvo no projeto da DAW;
-não há sistema de presets próprio.
+Mode (Mono/Poly/Unison). O estado completo (parâmetros, nome do preset
+atual e tamanho da janela) é salvo no projeto da DAW; presets próprios
+ficam na pasta do usuário (ver [Presets](#presets)).
 
 ## Compilar do código-fonte
 
@@ -394,7 +514,7 @@ baixado automaticamente pelo CMake (FetchContent).
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
-ctest --test-dir build          # 84 testes do motor de som
+xvfb-run ctest --test-dir build # motor (152) + interface (editor precisa de display)
 ./build/render_demo demos       # regenera os WAVs de demonstração
 ```
 
@@ -413,9 +533,17 @@ Source/Engine.h            motor DSP puro (sem JUCE): osciladores
                            oversampling 4x, envelopes RC, modulação,
                            entrada externa/feedback, modos de voz
 Source/PluginProcessor.*   parâmetros/automação, MIDI, estado
-Source/PluginEditor.*      painel 1280x760, texturas procedurais
-                           determinísticas com desgaste sutil
-tests/engine_test.cpp      84 testes do motor (medições, não audição)
+Source/PluginEditor.*      painel em perspectiva simulada, barra de
+                           presets, check for updates, janela
+                           redimensionável, texturas procedurais
+Source/FactoryPresets.h    banco de fábrica embutido (gerado de
+                           docs/presets-fabrica.json por
+                           tools/generate_factory_presets.py)
+Source/Presets.h           presets de fábrica/usuário (JSON)
+Source/UpdateChecker.h     lógica do check for updates (testável)
+tests/engine_test.cpp      152 testes do motor (medições, não audição)
+tests/editor_test.cpp      presets renderizados, update checker,
+                           escala/hit-test, rodas, rocker WHITE/PINK
 tools/render_demo.cpp      renderiza as demos em WAV
 tools/snapshot.cpp         renderiza screenshot do painel
 docs/                      dossiês de referência e relatórios de
@@ -450,8 +578,6 @@ julgamento final de timbre é de ouvido, na DAW.
   macOS não é notarizado pela Apple (abertura manual na primeira
   vez, como explicado na instalação). O `.deb` é para Debian/Ubuntu
   e derivados; outras distribuições usam o tar.gz portátil.
-  **Interface em tamanho fixo** 1280×760 (redimensionável fica para
-  depois).
 - **PHONES** não altera a saída renderizada (fiel ao original, que só
   atenua o jack de fone) e os jacks GLIDE/DECAY do painel do teclado
   são decorativos.

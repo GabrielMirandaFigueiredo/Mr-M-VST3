@@ -1,22 +1,28 @@
 // Renderiza a interface do plugin para PNG (conferencia visual sem DAW).
-// Uso: snapshot <saida.png>   (precisa de display; use xvfb-run no Linux)
+// Uso: snapshot <saida.png> [mode 0/1/2] [largura]
+//   largura padrao 1280 (canvas logico 1280x796 = barra 36 + painel 760);
+//   outras larguras conferem a janela redimensionavel (0,65x-1,6x).
+// Precisa de display; use xvfb-run no Linux.
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
+#include <cmath>
 #include <cstdlib>
 
 int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI gui;
     MrMProcessor processor;
     processor.prepareToPlay(48000.0, 512);
-    // Uso: snapshot <saida.png> [mode 0/1/2]
     if (argc > 2)
         if (auto* param = processor.apvts.getParameter("mode"))
             param->setValueNotifyingHost(std::atoi(argv[2]) / 2.0f);
+    const int width = argc > 3 ? std::atoi(argv[3]) : MrMEditor::kLogicalWidth;
+    const int height = (int)std::round(
+        (double)width * MrMEditor::kLogicalHeight / MrMEditor::kLogicalWidth);
     MrMEditor editor(processor);
-    editor.setBounds(0, 0, 1280, 760);
+    editor.setBounds(0, 0, width, height);
     editor.resized();
 
-    juce::Image image(juce::Image::RGB, 1280, 760, true);
+    juce::Image image(juce::Image::RGB, width, height, true);
     {
         juce::Graphics g(image);
         editor.paintEntireComponent(g, true);

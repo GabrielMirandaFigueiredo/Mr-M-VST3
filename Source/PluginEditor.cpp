@@ -1,5 +1,19 @@
 #include "PluginEditor.h"
 
+#include <mutex>
+#include <thread>
+#if JUCE_LINUX
+ #include <dlfcn.h>
+#endif
+
+// Versao do plugin: JucePlugin_VersionString vem do project(... VERSION)
+// do CMake (fonte unica; build/version.txt sai da mesma). O fallback so
+// existe p/ compilar o editor fora do alvo do plugin sem a definicao --
+// snapshot/editor_test recebem a definicao do CMake com o mesmo valor.
+#ifndef JucePlugin_VersionString
+ #define JucePlugin_VersionString "dev"
+#endif
+
 using namespace juce;
 
 namespace {
@@ -15,8 +29,8 @@ const Colour kPaper{0xfff7f5ef};
 // (B~31, dentro de #E85A1E-#F07020 do dossie; no ciclo 3 o sheen
 // branco elevava o B a 37-55). Azul: saliente ~#7FA3B0, o azul-
 // ardosia vintage do dossie §2.2 (ciclo 3: #8AB6BF, ciano palido).
-const Colour kOrange{0xfff2641c};       // vermelho-laranja vintage
-const Colour kSwitchBlue{0xff7fa2af};   // azul-ardosia vintage
+const Colour kOrange{0xfff96a1e};       // laranja vivo do mockup v0.7.1
+const Colour kSwitchBlue{0xff5d8fb4};   // azul do mockup v0.7.1 (mais saturado)
 const Colour kSwitchWhite{0xffe8e4da};  // branco levemente creme
 const Colour kSwitchBlack{0xff242427};
 
@@ -75,9 +89,11 @@ Image woodTexture(int w, int h, bool vertical, int seed) {
     // ciclo 3 (mediana #B0743D lia clara/laranja a 100%). Paleta
     // dessaturada, B/R mais alto (menos laranja): mediana alvo
     // ~#86562F, extremos marrom-cafe a castanho acetinado.
+    // v0.7.1 (mockup): nogueira quente e rica, mediana ~#96602F com
+    // reflexo acetinado -- nao o marrom frio/apagado do ciclo 4.
     static const float stops[5][4] = {
-        {0.00f, 55, 36, 23}, {0.28f, 86, 57, 34}, {0.52f, 128, 84, 48},
-        {0.74f, 158, 108, 64}, {1.00f, 188, 136, 88}};
+        {0.00f, 62, 38, 20}, {0.28f, 98, 60, 32}, {0.52f, 142, 90, 48},
+        {0.74f, 176, 118, 66}, {1.00f, 208, 152, 96}};
     for (int y = 0; y < h; ++y) {
         auto* row = bmp.getLinePointer(y);
         for (int x = 0; x < w; ++x) {
@@ -405,7 +421,7 @@ Image aluminiumCapTexture(float capR, int seed) {
     if (it != cache.end()) return it->second;
 
     const float lightDir = -0.85f + (rnd01(seed, 35) - 0.5f) * 0.12f;
-    const float baseLum = 0.535f + 0.022f * rnd01(seed, 37);
+    const float baseLum = 0.60f + 0.022f * rnd01(seed, 37);  // prata vivo (mockup)
     const float warm = 3.0f * rnd01(seed, 38);  // niveis, so quente/neutro
     const float striaePhase = rnd01(seed, 43) * 40.0f;
     const int nseed = seed % 997;
@@ -509,7 +525,7 @@ Image aluminiumCapTexture(float capR, int seed) {
             // Dither minimo (juiz 3: dither lia "textura gerada"): as
             // estrias/sulcos ja quebram o banding do plato.
             lum += (latticeHash(x / ss, y / ss, nseed + 29) - 0.5f) * 0.006f;
-            float v = jlimit(0.16f, 0.86f, lum) * 255.0f;
+            float v = jlimit(0.16f, 0.92f, lum) * 255.0f;
             float rr8 = v + warm + tarnish * 6.0f;
             float gg8 = v + warm * 0.35f + tarnish * 2.0f;
             float bb8 = v - warm * 0.55f - tarnish * 3.0f;
@@ -1073,14 +1089,45 @@ PanelLookAndFeel::PanelLookAndFeel() {
     setColour(TextButton::buttonColourId, Colour(0xff555555));
     setColour(TextButton::textColourOffId, kCream.withAlpha(0.60f));
     setColour(TextButton::textColourOnId, Colour(0xfff5f0e4));
+    // Menu de presets / dialogos: grafite + creme, no clima do painel.
+    setColour(PopupMenu::backgroundColourId, Colour(0xff2b2b2e));
+    setColour(PopupMenu::textColourId, kCream);
+    setColour(PopupMenu::highlightedBackgroundColourId, Colour(0xff8a4a1e));
+    setColour(PopupMenu::highlightedTextColourId, Colour(0xfff5f0e4));
+    setColour(AlertWindow::backgroundColourId, Colour(0xff2b2b2e));
+    setColour(AlertWindow::textColourId, kCream);
+    setColour(AlertWindow::outlineColourId, Colour(0xff555555));
+}
+
+// Botoes da barra de presets/updates (componentID "bar..."): faixa
+// discreta grafite sobre a madeira, serigrafia creme -- nao sao rockers
+// do painel (esses sao os MONO/POLY/UNISON, desenhados abaixo).
+bool isBarButton(const Button& b) {
+    return b.getComponentID().startsWith("bar");
 }
 
 // Texto dos botoes MONO/POLY/UNISON na escala da serigrafia do painel
 // (nao o tamanho padrao de UI).
-Font PanelLookAndFeel::getTextButtonFont(TextButton&, int) {
+Font PanelLookAndFeel::getTextButtonFont(TextButton& b, int) {
+    if (isBarButton(b)) return font(12.5f);  // barra: legivel, discreta
     auto f = font(8.0f);  // escala da serigrafia, nao texto de UI
     f.setExtraKerningFactor(0.03f);
     return f;
+}
+
+void PanelLookAndFeel::drawButtonText(Graphics& g, TextButton& b, bool, bool) {
+    if (!isBarButton(b)) {
+        LookAndFeel_V4::drawButtonText(g, b, false, false);
+        return;
+    }
+    auto area = b.getLocalBounds().reduced(8, 2);
+    g.setFont(getTextButtonFont(b, b.getHeight()));
+    g.setColour(kCream.withAlpha(b.isEnabled() ? 0.95f : 0.35f));
+    // Nome do preset alinhado a esquerda; demais botoes centrados.
+    auto justification = b.getComponentID() == "barPresetName"
+                             ? Justification::centredLeft
+                             : Justification::centred;
+    g.drawText(b.getButtonText(), area, justification, true);
 }
 
 void PanelLookAndFeel::drawRotarySlider(Graphics& g, int x, int y, int width, int height,
@@ -1101,10 +1148,10 @@ void PanelLookAndFeel::drawRotarySlider(Graphics& g, int x, int y, int width, in
     const float lightDir = -0.85f;  // luz fixa do alto-esquerda (0 = 12h)
 
     // Sombra projetada curta e macia, para baixo-direita.
-    for (int i = 3; i >= 1; --i) {
-        float grow = (float)i * 1.6f;
-        g.setColour(Colours::black.withAlpha(0.16f));
-        g.fillEllipse(centre.x - radius - grow + 2.0f, centre.y - radius - grow + 3.5f,
+    for (int i = 4; i >= 1; --i) {
+        float grow = (float)i * 1.7f;
+        g.setColour(Colours::black.withAlpha(0.20f));
+        g.fillEllipse(centre.x - radius - grow + 2.5f, centre.y - radius - grow + 4.5f,
                       (radius + grow) * 2, (radius + grow) * 2);
     }
 
@@ -1329,6 +1376,26 @@ void PanelLookAndFeel::drawRotarySlider(Graphics& g, int x, int y, int width, in
 // pela cor + altura da peca, como um rocker.
 void PanelLookAndFeel::drawButtonBackground(Graphics& g, Button& b, const Colour&,
                                             bool highlighted, bool down) {
+    if (isBarButton(b)) {
+        auto r = b.getLocalBounds().toFloat().reduced(0.5f);
+        g.setColour(Colours::black.withAlpha(0.55f));
+        g.fillRoundedRectangle(r.translated(0.0f, 1.0f), 4.0f);
+        ColourGradient grad(Colour(0xff3a3a3d), r.getX(), r.getY(),
+                            Colour(0xff242426), r.getX(), r.getBottom(), false);
+        g.setGradientFill(grad);
+        g.fillRoundedRectangle(r, 4.0f);
+        if (highlighted && b.isEnabled()) {
+            g.setColour(Colours::white.withAlpha(0.07f));
+            g.fillRoundedRectangle(r, 4.0f);
+        }
+        if (down && b.isEnabled()) {
+            g.setColour(Colours::black.withAlpha(0.25f));
+            g.fillRoundedRectangle(r, 4.0f);
+        }
+        g.setColour(Colours::white.withAlpha(0.14f));
+        g.drawRoundedRectangle(r, 4.0f, 1.0f);
+        return;
+    }
     auto body = b.getLocalBounds().toFloat().reduced(3.0f);  // 45x16
     bool selected = b.getToggleState();
     int seed = knobSeed(b.getButtonText());
@@ -1520,8 +1587,12 @@ void PanelSwitch::paintButton(Graphics& g, bool highlighted, bool) {
     bool on = getToggleState();
     int seed = knobSeed(getComponentID());
     // Convencao: ligado = metade da direita (horizontal) / de cima
-    // (vertical) saliente, junto ao "ON".
+    // (vertical) saliente, junto ao "ON". Excecao WHITE/PINK
+    // (invertRaised): a metade saliente aponta p/ o nome escolhido --
+    // WHITE (desligado) em cima, PINK (ligado) embaixo (v0.7.1; antes
+    // noisePink=true levantava a metade junto ao rotulo WHITE).
     bool firstRaised = vertical ? on : !on;
+    if (invertRaised) firstRaised = !firstRaised;
     drawRockerBody(g, body, colour, vertical, firstRaised, seed, highlighted);
 }
 
@@ -1540,8 +1611,8 @@ void DetailedKeyboard::drawWhiteNote(int midiNoteNumber, Graphics& g, Rectangle<
     // clones): tom, queda do degrade e posicao do brilho variam por
     // tecla de forma deterministica e sutil (sem colunas bege).
     float fall = 0.55f + 0.45f * noise1(midiNoteNumber * 97 + 3);
-    Colour top = Colour(0xfff2f0ea).interpolatedWith(Colour(0xffe7e4da), tone * 0.85f);
-    Colour bottom = Colour(0xffe9e6dc).interpolatedWith(Colour(0xffdbd8cc), tone * fall);
+    Colour top = Colour(0xfff6f1e4).interpolatedWith(Colour(0xffeae0ca), tone * 0.85f);
+    Colour bottom = Colour(0xffefe7d4).interpolatedWith(Colour(0xffe0d4ba), tone * fall);
     if (isDown) { top = top.darker(0.10f); bottom = bottom.darker(0.12f); }
     else if (isOver) { top = top.brighter(0.03f); bottom = bottom.brighter(0.02f); }
     ColourGradient grad(top, r.getX(), r.getY(), bottom, r.getX(), r.getBottom(), false);
@@ -1797,6 +1868,31 @@ MrMEditor::MrMEditor(MrMProcessor& p)
     : AudioProcessorEditor(p), processor(p),
       keyboard(p.keyboardState, MidiKeyboardComponent::horizontalKeyboard) {
     setLookAndFeel(&lookAndFeel);
+    // Superficie logica fixa 1280x796 (barra 36 + painel 760), escalada
+    // inteira em resized(): janela redimensionavel com aspect ratio
+    // fixo, desenho nitido e hit-testing correto em qualquer tamanho.
+    canvas.onPaint = [this](Graphics& g) { paintScene(g); };
+    panel.onPaint = [this](Graphics& g) { paintPanel(g); };
+    lightOverlay.onPaint = [this](Graphics& g) { paintLightOverlay(g); };
+    lightOverlay.setInterceptsMouseClicks(false, false);
+    canvas.setBounds(0, 0, kLogicalWidth, kLogicalHeight);
+    panel.setBounds(kPanelX, kPanelY, kLogicalWidth, kPanelHeight);
+    panel.setTransform(AffineTransform::scale((float)kPanelScale));
+    lightOverlay.setBounds(0, kBarHeight, kLogicalWidth,
+                           kLogicalHeight - kBarHeight);
+    canvas.addAndMakeVisible(panel);
+    canvas.addAndMakeVisible(lightOverlay);
+    addAndMakeVisible(canvas);
+    setResizable(true, true);
+    if (auto* bounds = getConstrainer()) {
+        bounds->setFixedAspectRatio(
+            (double)kLogicalWidth / (double)kLogicalHeight);
+        bounds->setSizeLimits(
+            (int)std::round(kLogicalWidth * kMinScale),
+            (int)std::round(kLogicalHeight * kMinScale),
+            (int)std::round(kLogicalWidth * kMaxScale),
+            (int)std::round(kLogicalHeight * kMaxScale));
+    }
     // Controllers
     addKnob("tune", "TUNE");
     addKnob("glide", "GLIDE");
@@ -1849,26 +1945,40 @@ MrMEditor::MrMEditor(MrMProcessor& p)
     addSwitch("glideOn", "GLIDE", kSwitchWhite);
     addSwitch("decayOn", "DECAY", kSwitchWhite);
 
-    // Rodas pitch/mod
+    switchById["noisePink"]->button->invertRaised = true;  // ver PanelSwitch
+
+    // Rodas pitch/mod (v0.7.1): sem snap p/ o mouse (clique nao salta o
+    // valor), sensibilidade ~110 px p/ a faixa inteira, pitch sem scroll
+    // (a rodinha do mouse prendia o bend fora do centro), mod com
+    // double-click p/ zerar. Nascem no valor atual dos atomics (estado
+    // unico interface+MIDI) e o timer reflete o MIDI na tela.
     pitchWheel.setComponentID("pitchWheel");
     pitchWheel.setSliderStyle(Slider::LinearVertical);
     pitchWheel.setRange(-1.0, 1.0, 0.001);
     pitchWheel.setTextBoxStyle(Slider::NoTextBox, false, 0, 0);
+    pitchWheel.setSliderSnapsToMousePosition(false);
+    pitchWheel.setMouseDragSensitivity(110);
+    pitchWheel.setScrollWheelEnabled(false);
+    pitchWheel.setValue(processor.uiPitchBend.load(), dontSendNotification);
     pitchWheel.onValueChange = [this] { processor.uiPitchBend = (float)pitchWheel.getValue(); };
     pitchWheel.onDragEnd = [this] { pitchWheel.setValue(0.0, sendNotification); };
-    addAndMakeVisible(pitchWheel);
+    panel.addAndMakeVisible(pitchWheel);
     modWheel.setComponentID("modWheel");
     modWheel.setSliderStyle(Slider::LinearVertical);
     modWheel.setRange(0.0, 1.0, 0.001);
     modWheel.setTextBoxStyle(Slider::NoTextBox, false, 0, 0);
+    modWheel.setSliderSnapsToMousePosition(false);
+    modWheel.setMouseDragSensitivity(110);
+    modWheel.setDoubleClickReturnValue(true, 0.0);
+    modWheel.setValue(processor.uiModWheel.load(), dontSendNotification);
     modWheel.onValueChange = [this] { processor.uiModWheel = (float)modWheel.getValue(); };
-    addAndMakeVisible(modWheel);
+    panel.addAndMakeVisible(modWheel);
     pitchLabel.setText("PITCH", dontSendNotification);
     modLabel.setText("MOD.", dontSendNotification);
     for (auto* l : {&pitchLabel, &modLabel}) {
         l->setJustificationType(Justification::centred);
         l->setFont(font(8.5f));
-        addAndMakeVisible(*l);
+        panel.addAndMakeVisible(*l);
     }
 
     // Switch de modo (Mono/Poly/Unison), unica adicao ao painel.
@@ -1878,20 +1988,27 @@ MrMEditor::MrMEditor(MrMProcessor& p)
         modeButtons[i].setClickingTogglesState(true);
         modeButtons[i].setRadioGroupId(101);
         modeButtons[i].onClick = [this, i] {
-            if (auto* param = processor.apvts.getParameter("mode"))
+            if (auto* param = processor.apvts.getParameter("mode")) {
+                param->beginChangeGesture();
                 param->setValueNotifyingHost(i / 2.0f);
+                param->endChangeGesture();
+            }
         };
-        addAndMakeVisible(modeButtons[i]);
+        panel.addAndMakeVisible(modeButtons[i]);
     }
     modeLabel.setText("MODE", dontSendNotification);
     for (auto* l : {&modeLabel}) {
         l->setFont(font(8.5f));
         l->setColour(Label::textColourId, kCream);
-        addAndMakeVisible(*l);
+        panel.addAndMakeVisible(*l);
     }
-    processor.apvts.addParameterListener("mode", this);
-    processor.apvts.addParameterListener("power", this);
-    startTimerHz(12);  // LED de overload
+    // Todos os parametros: mode/power p/ refresh pontual, qualquer um
+    // p/ marcar o preset como modificado ("Nome*"). O callback so
+    // acumula flags e agenda UM callAsync (ver parameterChanged).
+    for (auto* param : processor.getParameters())
+        if (auto* ranged = dynamic_cast<RangedAudioParameter*>(param))
+            processor.apvts.addParameterListener(ranged->paramID, this);
+    startTimerHz(12);  // rodas MIDI->tela + lente OVERLOAD (so em mudanca)
 
     keyboard.setAvailableRange(41, 84);  // 44 teclas, como o original
     keyboard.setKeyWidth(1080.0f / 26.0f);  // passo da branca 41,5 px (§7.2)
@@ -1903,30 +2020,91 @@ MrMEditor::MrMEditor(MrMProcessor& p)
     keyboard.setColour(MidiKeyboardComponent::whiteNoteColourId, Colour(0xffefede8));
     keyboard.setColour(MidiKeyboardComponent::blackNoteColourId, Colour(0xff111111));
     keyboard.setColour(MidiKeyboardComponent::keySeparatorLineColourId, Colour(0xffa79c86));
-    addAndMakeVisible(keyboard);
+    // Clique com velocity fixa e previsivel (1.0), sem depender da
+    // posicao do mouse na tecla (rodada C).
+    keyboard.setVelocity(1.0f, false);
+    panel.addAndMakeVisible(keyboard);
     for (auto* wheel : {&pitchWheel, &modWheel}) {
         wheel->setColour(Slider::thumbColourId, kOrange);
         wheel->setColour(Slider::trackColourId, Colour(0xff555555));
         wheel->setColour(Slider::backgroundColourId, Colour(0xff222222));
     }
 
+    // --- barra superior: presets + check for updates ---
+    auto barButton = [this](TextButton& b, const char* id, const String& text,
+                            std::function<void()> onClick) {
+        b.setComponentID(id);
+        b.setButtonText(text);
+        b.onClick = std::move(onClick);
+        canvas.addAndMakeVisible(b);
+    };
+    barButton(prevPresetButton, "barPrev", "<", [this] { stepPreset(-1); });
+    barButton(presetNameButton, "barPresetName", "Init",
+              [this] { showPresetMenu(); });
+    presetNameButton.setTooltip(
+        String::fromUTF8("Preset atual — clique p/ escolher por categoria"));
+    barButton(nextPresetButton, "barNext", ">", [this] { stepPreset(1); });
+    barButton(savePresetButton, "barSave", "Salvar",
+              [this] { savePresetDialog(); });
+    barButton(deletePresetButton, "barDelete", "Excluir",
+              [this] { deletePresetDialog(); });
+    barButton(exportPresetButton, "barExport", "Exportar",
+              [this] { exportPreset(); });
+    barButton(importPresetButton, "barImport", "Importar",
+              [this] { importPreset(); });
+    barButton(updateButton, "barUpdate", "Check for Updates",
+              [this] { checkForUpdates(); });
+    updateButton.setTooltip(String::fromUTF8(
+        "Verifica se ha uma versao nova no GitHub (so ao clicar)"));
+
+    refreshPresetLists();
+    restorePresetIdentity();
+    layoutPanel();
+    layoutBar();
     refreshSegmented();
-    setSize(1280, 760);
+    updatePresetBar();
+
+    // Tamanho lembrado no estado do plugin (propriedade do ValueTree;
+    // estado antigo sem a propriedade abre no tamanho padrao).
+    int savedWidth = (int)processor.apvts.state.getProperty(
+        "editorWidth", kLogicalWidth);
+    double scale = jlimit(kMinScale, kMaxScale,
+                          (double)savedWidth / (double)kLogicalWidth);
+    setSize((int)std::round(kLogicalWidth * scale),
+            (int)std::round(kLogicalHeight * scale));
 }
 
 MrMEditor::~MrMEditor() {
-    processor.apvts.removeParameterListener("mode", this);
-    processor.apvts.removeParameterListener("power", this);
+    for (auto* param : processor.getParameters())
+        if (auto* ranged = dynamic_cast<RangedAudioParameter*>(param))
+            processor.apvts.removeParameterListener(ranged->paramID, this);
     setLookAndFeel(nullptr);
 }
 
-void MrMEditor::parameterChanged(const String& id, float newValue) {
-    SafePointer<MrMEditor> safe(this);
-    MessageManager::callAsync([safe, id, newValue] {
-        if (safe == nullptr) return;
-        safe->refreshSegmented();
-        safe->repaint();
-    });
+// Rodada C: antes qualquer mudanca de parametro repintava a janela
+// inteira (~123 ms de textura procedural). Agora: so acumula flags
+// (thread-safe) e agenda um unico callAsync; o tratamento repinta so o
+// necessario -- mode: botoes segmentados; power: retangulo do piloto;
+// qualquer parametro: confere o "*" de modificado do preset.
+void MrMEditor::parameterChanged(const String& id, float) {
+    int pendingFlags = 4;  // qualquer parametro pode sujar o preset
+    if (id == "mode") pendingFlags |= 1;
+    if (id == "power") pendingFlags |= 2;
+    pendingParamFlags.fetch_or(pendingFlags);
+    if (!paramCallbackQueued.exchange(true)) {
+        SafePointer<MrMEditor> safe(this);
+        MessageManager::callAsync([safe] {
+            if (safe != nullptr) safe->handlePendingParameterChanges();
+        });
+    }
+}
+
+void MrMEditor::handlePendingParameterChanges() {
+    paramCallbackQueued.store(false);
+    int pendingFlags = pendingParamFlags.exchange(0);
+    if (pendingFlags & 1) refreshSegmented();
+    if (pendingFlags & 2) panel.repaint(1218, 189, 22, 22);  // piloto POWER
+    if (pendingFlags & 4) refreshModifiedState();
 }
 
 void MrMEditor::refreshSegmented() {
@@ -1936,8 +2114,29 @@ void MrMEditor::refreshSegmented() {
 }
 
 void MrMEditor::timerCallback() {
-    repaint(734, 128, 46, 46);    // lente OVERLOAD
-    repaint(1210, 182, 38, 38);   // piloto POWER
+    // Rodas: o estado unico (interface+MIDI) aparece na tela. Enquanto
+    // o usuario arrasta uma roda, nao briga com o arrasto dela; a outra
+    // continua acompanhando o controlador.
+    if (!pitchWheel.isMouseButtonDown()) {
+        float v = processor.uiPitchBend.load();
+        if (std::abs(v - (float)pitchWheel.getValue()) > 0.0005f)
+            pitchWheel.setValue(v, dontSendNotification);
+    }
+    if (!modWheel.isMouseButtonDown()) {
+        float v = processor.uiModWheel.load();
+        if (std::abs(v - (float)modWheel.getValue()) > 0.0005f)
+            modWheel.setValue(v, dontSendNotification);
+    }
+    // Lente OVERLOAD: repinta so quando o estado visual muda (ligada/
+    // desligada ou degrau de brilho), nao a cada tick do timer.
+    float level = processor.overloadLevel.load();
+    bool lit = level > 1.0f;
+    int glowBucket = lit ? jlimit(0, 8, (int)((level - 1.0f) * 8.0f)) : -1;
+    if (lit != lastOverloadLit || glowBucket != lastOverloadGlowBucket) {
+        lastOverloadLit = lit;
+        lastOverloadGlowBucket = glowBucket;
+        panel.repaint(728, 134, 56, 38);  // lente + rotulo OVERLOAD
+    }
 }
 
 MrMEditor::Knob& MrMEditor::addKnob(const char* id, const String& label) {
@@ -1952,14 +2151,18 @@ MrMEditor::Knob& MrMEditor::addKnob(const char* id, const String& label) {
     float halfSweep = selector ? 1.83f : MathConstants<float>::pi * 0.75f;
     k->slider.setRotaryParameters(MathConstants<float>::twoPi - halfSweep,
                                   MathConstants<float>::twoPi + halfSweep, true);
+    // Shift durante o arrasto = ajuste fino: o JUCE troca p/ velocity
+    // mode com Shift; sensibilidade baixa deixa o movimento lento e
+    // preciso. Sem Shift o arrasto normal (absoluto) nao muda.
+    k->slider.setVelocityModeParameters(0.30, 0.0, 1);
     k->title.setText(label, dontSendNotification);
     k->title.setJustificationType(Justification::centred);
     auto titleFont = font(label.length() >= 12 ? 8.0f : 8.5f);
     titleFont.setExtraKerningFactor(0.03f);
     k->title.setFont(titleFont);
     k->title.setColour(Label::textColourId, kCream.withAlpha(0.94f));
-    addAndMakeVisible(k->slider);
-    addAndMakeVisible(k->title);
+    panel.addAndMakeVisible(k->slider);
+    panel.addAndMakeVisible(k->title);
     k->attachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(
         processor.apvts, id, k->slider);
     auto* raw = k.get();
@@ -1979,8 +2182,8 @@ MrMEditor::Switch& MrMEditor::addSwitch(const char* id, const String& label, Col
     titleFont.setExtraKerningFactor(0.03f);
     s->title.setFont(titleFont);
     s->title.setColour(Label::textColourId, kCream.withAlpha(0.92f));
-    addAndMakeVisible(*s->button);
-    addAndMakeVisible(s->title);
+    panel.addAndMakeVisible(*s->button);
+    panel.addAndMakeVisible(s->title);
     s->attachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(
         processor.apvts, id, *s->button);
     auto* raw = s.get();
@@ -2028,7 +2231,7 @@ void MrMEditor::placeSwitch(Switch& s, int cx, int cy, bool vertical, int w, int
     s.title.setBounds(cx - cellW / 2, cy - h / 2 - titleH - 4, cellW, titleH);
 }
 
-void MrMEditor::resized() {
+void MrMEditor::layoutPanel() {
     placements.clear();
     // Proporcoes do ciclo 2 (docs §7.2, janela 1280x760, medidas da foto):
     // testeira 48 (6,3%) - painel 312 (41,1%) - faixa de madeira 124
@@ -2153,6 +2356,167 @@ void MrMEditor::resized() {
     keyboard.setBounds(174, 490, 1080, 232);
 }
 
+
+// Janela redimensionavel: o canvas logico 1280x796 e escalado inteiro
+// (aspect ratio fixo via constrainer, 0,65x-1,6x). A barra acompanha a
+// largura porque faz parte do mesmo canvas. O tamanho escolhido fica
+// no estado do plugin (propriedade do ValueTree, salva pela DAW).
+void MrMEditor::resized() {
+    double scale = jlimit(kMinScale, kMaxScale,
+                          (double)getWidth() / (double)kLogicalWidth);
+    canvas.setBounds(0, 0, kLogicalWidth, kLogicalHeight);
+    canvas.setTransform(AffineTransform::scale((float)scale));
+    if (getWidth() > 0)
+        processor.apvts.state.setProperty("editorWidth", getWidth(), nullptr);
+}
+
+void MrMEditor::paint(Graphics& g) {
+    // Fundo atras do canvas (sobra so se o host forcar outra proporcao).
+    g.fillAll(Colour(0xff17110b));
+}
+
+// Barra superior (36 px logicos): faixa de madeira escura com botoes
+// grafite discretos -- presets a esquerda, Check for Updates a direita.
+// Sem quebrar a imersao: mesma madeira/serigrafia do gabinete.
+void MrMEditor::layoutBar() {
+    const int y = 6, h = 24;
+    prevPresetButton.setBounds(12, y, 36, h);
+    presetNameButton.setBounds(52, y, 340, h);
+    nextPresetButton.setBounds(396, y, 36, h);
+    savePresetButton.setBounds(444, y, 86, h);
+    deletePresetButton.setBounds(534, y, 86, h);
+    exportPresetButton.setBounds(624, y, 92, h);
+    importPresetButton.setBounds(720, y, 92, h);
+    updateButton.setBounds(kLogicalWidth - 12 - 190, y, 190, h);
+}
+
+void MrMEditor::paintScene(Graphics& g) {
+    // Barra superior (36 px logicos): faixa de madeira escura com
+    // botoes grafite discretos -- presets a esquerda, Check for
+    // Updates a direita, combinando com o gabinete novo.
+    drawWood(g, Rectangle<float>(0.0f, 0.0f, (float)kLogicalWidth,
+                                 (float)kBarHeight), false);
+    g.setColour(Colours::black.withAlpha(0.38f));
+    g.fillRect(0, 0, kLogicalWidth, kBarHeight);
+    g.setColour(Colours::black.withAlpha(0.65f));
+    g.fillRect(0, kBarHeight - 1, kLogicalWidth, 1);
+    g.setColour(Colour(0xffe8c288).withAlpha(0.16f));
+    g.fillRect(0, kBarHeight - 2, kLogicalWidth, 1);
+    g.setColour(kCream.withAlpha(0.55f));
+    auto f = font(11.0f);
+    f.setExtraKerningFactor(0.08f);
+    g.setFont(f);
+    g.drawText("PRESETS", 830, 11, 120, 14, Justification::centred);
+
+    // --- Cena do gabinete (visual novo v0.7.1, mockup do Gabriel) ---
+    // Perspectiva SIMULADA: fundo escuro quente com vinheta, silhueta
+    // trapezoidal do gabinete (mais larga embaixo, como visto de cima),
+    // tampo com reflexo, laterais que alargam p/ a frente e trilho
+    // frontal espesso. O painel logico (componente filho, escalado)
+    // entra por cima; controles/hitboxes seguem retangulares e
+    // alinhados ao desenho -- sem warp, que borraria a serigrafia.
+    const float sceneTop = (float)kBarHeight;
+    {
+        ColourGradient backdrop(Colour(0xff3d3833), 640.0f, sceneTop,
+                                Colour(0xff161210), 640.0f,
+                                (float)kLogicalHeight, false);
+        g.setGradientFill(backdrop);
+        g.fillRect(0.0f, sceneTop, (float)kLogicalWidth,
+                   (float)(kLogicalHeight - kBarHeight));
+        // Halo quente atras do gabinete (uma fonte de luz, alto-esquerda).
+        ColourGradient halo(Colour(0xffffd9a0).withAlpha(0.10f), 430.0f, 120.0f,
+                            Colour(0xffffd9a0).withAlpha(0.0f), 430.0f, 760.0f,
+                            true);
+        g.setGradientFill(halo);
+        g.fillRect(0.0f, sceneTop, (float)kLogicalWidth,
+                   (float)(kLogicalHeight - kBarHeight));
+    }
+    const float panelBottom = kPanelY + kPanelHeight * (float)kPanelScale;
+    // Sombra do gabinete sobre o fundo.
+    g.setColour(Colours::black.withAlpha(0.55f));
+    g.fillEllipse(30.0f, 826.0f, 1220.0f, 30.0f);
+
+    // Silhueta trapezoidal de madeira.
+    Path cabinet;
+    cabinet.startNewSubPath(28.0f, 42.0f);
+    cabinet.lineTo(1252.0f, 42.0f);
+    cabinet.lineTo(1272.0f, 842.0f);
+    cabinet.lineTo(8.0f, 842.0f);
+    cabinet.closeSubPath();
+    {
+        Graphics::ScopedSaveState save(g);
+        g.reduceClipRegion(cabinet);
+        drawWood(g, Rectangle<float>(8.0f, 42.0f, 1264.0f, 800.0f), false);
+        // Laterais em sombra crescente p/ as bordas (profundidade).
+        ColourGradient leftShade(Colours::black.withAlpha(0.42f), 8.0f, 0.0f,
+                                 Colours::black.withAlpha(0.0f), 90.0f, 0.0f,
+                                 false);
+        g.setGradientFill(leftShade);
+        g.fillRect(8.0f, 42.0f, 90.0f, 800.0f);
+        ColourGradient rightShade(Colours::black.withAlpha(0.0f), 1190.0f, 0.0f,
+                                  Colours::black.withAlpha(0.48f), 1272.0f, 0.0f,
+                                  false);
+        g.setGradientFill(rightShade);
+        g.fillRect(1190.0f, 42.0f, 82.0f, 800.0f);
+        // Tampo: reflexo quente acetinado + fio de luz na aresta.
+        ColourGradient topSheen(Colour(0xffffe2b0).withAlpha(0.20f), 0.0f, 42.0f,
+                                Colour(0xffffe2b0).withAlpha(0.0f), 0.0f, 64.0f,
+                                false);
+        g.setGradientFill(topSheen);
+        g.fillRect(28.0f, 42.0f, 1224.0f, 22.0f);
+        // Trilho frontal espesso: luz no chanfro superior, sombra embaixo.
+        ColourGradient frontRail(Colour(0xffffe2b0).withAlpha(0.13f), 0.0f,
+                                 panelBottom,
+                                 Colours::black.withAlpha(0.38f), 0.0f, 842.0f,
+                                 false);
+        g.setGradientFill(frontRail);
+        g.fillRect(8.0f, panelBottom, 1264.0f, 842.0f - panelBottom);
+    }
+    g.setColour(Colour(0xffffe2b0).withAlpha(0.35f));
+    g.drawLine(28.0f, 42.5f, 1252.0f, 42.5f, 1.2f);          // aresta do tampo
+    g.setColour(Colours::black.withAlpha(0.55f));
+    g.drawLine(10.0f, panelBottom + 1.0f, 1270.0f, panelBottom + 1.0f, 1.4f);
+    g.setColour(Colour(0xffffe2b0).withAlpha(0.20f));
+    g.drawLine(10.0f, panelBottom + 2.6f, 1270.0f, panelBottom + 2.6f, 1.0f);
+    g.setColour(Colours::black.withAlpha(0.6f));
+    g.strokePath(cabinet, PathStrokeType(1.2f));
+    // Sombra interna ao redor do painel (profundidade do recesso).
+    auto panelRect = Rectangle<float>((float)kPanelX, (float)kPanelY,
+                                      kLogicalWidth * (float)kPanelScale,
+                                      kPanelHeight * (float)kPanelScale);
+    g.setColour(Colours::black.withAlpha(0.45f));
+    g.drawRect(panelRect.expanded(1.5f), 3.0f);
+}
+
+// Luz quente unica sobre a cena inteira (controles inclusive): halo
+// suave do alto-esquerda + vinheta discreta nas bordas. Alfas baixos
+// p/ nao lavar serigrafia; sem interceptar mouse.
+void MrMEditor::paintLightOverlay(Graphics& g) {
+    auto area = getLocalBounds().toFloat();  // overlay cobre a cena
+    (void)area;
+    ColourGradient warm(Colour(0xffffd9a0).withAlpha(0.075f), 360.0f, 30.0f,
+                        Colour(0xffffd9a0).withAlpha(0.0f), 360.0f, 780.0f,
+                        true);
+    g.setGradientFill(warm);
+    g.fillRect(0, 0, kLogicalWidth, kLogicalHeight - kBarHeight);
+    // Vinheta: bordas laterais/inferior levemente mais escuras.
+    ColourGradient left(Colours::black.withAlpha(0.16f), 0.0f, 0.0f,
+                        Colours::black.withAlpha(0.0f), 70.0f, 0.0f, false);
+    g.setGradientFill(left);
+    g.fillRect(0, 0, 70, kLogicalHeight - kBarHeight);
+    ColourGradient right(Colours::black.withAlpha(0.0f),
+                         (float)kLogicalWidth - 70.0f, 0.0f,
+                         Colours::black.withAlpha(0.20f),
+                         (float)kLogicalWidth, 0.0f, false);
+    g.setGradientFill(right);
+    g.fillRect(kLogicalWidth - 70, 0, 70, kLogicalHeight - kBarHeight);
+    ColourGradient bottom(Colours::black.withAlpha(0.0f), 0.0f,
+                          (float)(kLogicalHeight - kBarHeight - 60),
+                          Colours::black.withAlpha(0.18f), 0.0f,
+                          (float)(kLogicalHeight - kBarHeight), false);
+    g.setGradientFill(bottom);
+    g.fillRect(0, kLogicalHeight - kBarHeight - 60, kLogicalWidth, 60);
+}
 
 // Escalas serigrafadas reais ao redor de cada knob (sem leituras digitais,
 // que nao existem no original). Desenhadas no paint do editor, atras dos
@@ -2345,7 +2709,7 @@ void MrMEditor::drawKnobScales(Graphics& g) {
     }
 }
 
-void MrMEditor::paint(Graphics& g) {
+void MrMEditor::paintPanel(Graphics& g) {
     // Gabinete de madeira (docs §3.1/§7.2): testeira 0-48, faixa larga
     // 360-484, base 728-760, cheeks verticais de 26 px. Painel 48-360
     // (312 px, 41,1%), teclado/rodas 484-728 (244 px, 32,1%).
@@ -2361,7 +2725,7 @@ void MrMEditor::paint(Graphics& g) {
     // micro-riscos curvos curtos e poeira de fresta, deterministico.
     auto panel = Rectangle<float>(26.0f, 48.0f, 1227.0f, 312.0f);
     g.setOpacity(1.0f);  // ver nota em drawWood
-    g.drawImageAt(panelTexture(1227, 312, 61, Colour(0xff34373b), Colour(0xff34373b)),
+    g.drawImageAt(panelTexture(1227, 312, 61, Colour(0xff232325), Colour(0xff232325)),
                   26, 48);
     {
         Graphics::ScopedSaveState save(g);
@@ -2555,13 +2919,14 @@ void MrMEditor::paint(Graphics& g) {
         drawPilotLens(g, Point<float>(1229.0f, 200.0f), 5.75f, powerOn, powerOn ? 0.55f : 0.0f);
     }
 
-// Plaqueta 128x60 (2,13:1; docs S7.3), centrada na faixa de 124 px,
+// Plaqueta 144x76, centrada na faixa de 124 px (cresceu um pouco na
+// v0.7.1 p/ a versao dobrada de tamanho caber sem apertar o logo),
 // margem direita de 60 px da borda interna da cheek. Ciclo 4: texto
 // "Mr. M" desenhado no estilo do logo (drawMrMLogo, pedido de
 // Gabriel) e acabamento ACETINADO GASTO (juiz 3: vetor limpo demais):
 // fundo com manchas irregulares, grao fino, brilho desigual, risquinhos
 // e desgaste leve sobre as letras -- equipamento bem cuidado.
-    auto badge = Rectangle<float>(1066.0f, 392.0f, 128.0f, 60.0f);
+    auto badge = Rectangle<float>(1050.0f, 384.0f, 144.0f, 76.0f);
     for (int i = 0; i < 14; ++i) {  // poeira na fresta ao redor da plaqueta
         float px = badge.getX() - 1.5f + rnd01(720, i) * (badge.getWidth() + 3.0f);
         float py = rnd01(721, i) > 0.5f ? badge.getBottom() + 1.2f : badge.getY() - 1.2f;
@@ -2600,14 +2965,33 @@ void MrMEditor::paint(Graphics& g) {
                             .withAlpha(0.025f + 0.035f * rnd01(732, i)));
             g.fillRect(px, py, 1.1f, 1.1f);
         }
-        // "Mr. M" centrado na plaqueta.
-        drawMrMLogo(g, Point<float>(badge.getCentreX() - 47.5f, badge.getCentreY() - 15.0f),
-                    95.0f, Colour(0xffedeae2).withAlpha(0.97f));
+        // "Mr. M" centrado na plaqueta (um pouco acima do centro p/
+        // caber a versao gravada embaixo, v0.7.1).
+        drawMrMLogo(g, Point<float>(badge.getCentreX() - 50.0f, badge.getCentreY() - 30.0f),
+                    100.0f, Colour(0xffedeae2).withAlpha(0.97f));
+        // Versao gravada na plaqueta (dobrada de tamanho a pedido de
+        // Gabriel, 27/12/2026: 8,5 -> 17 px): vem de
+        // JucePlugin_VersionString (CMake), nunca hardcoded. Sombra
+        // deslocada + creme apagado = gravacao, legivel sem poluir.
+        {
+            auto versionText = String::fromUTF8("Vers\u00e3o: ")
+                             + JucePlugin_VersionString;
+            auto vf = font(17.0f);
+            vf.setExtraKerningFactor(0.04f);
+            g.setFont(vf);
+            auto vArea = Rectangle<float>(badge.getX(), badge.getBottom() - 27.0f,
+                                          badge.getWidth(), 22.0f);
+            g.setColour(Colours::black.withAlpha(0.75f));
+            g.drawText(versionText, vArea.translated(0.0f, 0.8f),
+                       Justification::centred);
+            g.setColour(Colour(0xffd8d2c2).withAlpha(0.82f));
+            g.drawText(versionText, vArea, Justification::centred);
+        }
         // Desgaste sobre as letras: pontos escuros esparsos e um
         // risquinho raso -- tinta gasta, nao vetor perfeito.
         for (int i = 0; i < 46; ++i) {
             float px = badge.getCentreX() - 46.0f + rnd01(740, i) * 92.0f;
-            float py = badge.getCentreY() - 15.0f + rnd01(741, i) * 30.0f;
+            float py = badge.getCentreY() - 30.0f + rnd01(741, i) * 32.0f;
             g.setColour(Colour(0xff141416).withAlpha(0.10f + 0.12f * rnd01(742, i)));
             g.fillEllipse(px, py, 1.3f, 1.0f);
         }
@@ -2625,6 +3009,8 @@ void MrMEditor::paint(Graphics& g) {
         g.strokePath(arcPath(Point<float>(badge.getRight() - 5.5f, badge.getBottom() - 5.5f),
                              5.0f, 0.5f, 1.9f), PathStrokeType(0.8f));
     }
+    g.setColour(Colour(0xffc9c9c9).withAlpha(0.55f));  // moldura prateada
+    g.drawRoundedRectangle(badge.reduced(0.6f), 5.0f, 1.2f);
     g.setColour(Colours::white.withAlpha(0.13f));
     g.drawLine(badge.getX() + 5.0f, badge.getY() + 1.0f, badge.getRight() - 5.0f, badge.getY() + 1.0f, 1.0f);
     g.setColour(Colours::black.withAlpha(0.35f));
@@ -2633,7 +3019,7 @@ void MrMEditor::paint(Graphics& g) {
 // Cama do teclado e painel das rodas: mesmo grafite texturizado do
     // painel principal (panelTexture, ciclo 3), parafusinhos escuros.
     g.setOpacity(1.0f);  // ver nota em drawWood
-    g.drawImageAt(panelTexture(1228, 244, 67, Colour(0xff2f3236), Colour(0xff2f3236)),
+    g.drawImageAt(panelTexture(1228, 244, 67, Colour(0xff202022), Colour(0xff202022)),
                   26, 484);
     {
         Graphics::ScopedSaveState save(g);
@@ -2648,7 +3034,7 @@ void MrMEditor::paint(Graphics& g) {
     g.setColour(Colours::black.withAlpha(0.65f));
     g.fillRect(26, 484, 1228, 3);
     g.setOpacity(1.0f);  // ver nota em drawWood
-    g.drawImageAt(panelTexture(136, 232, 71, Colour(0xff313438), Colour(0xff313438)),
+    g.drawImageAt(panelTexture(136, 232, 71, Colour(0xff222224), Colour(0xff222224)),
                   32, 490);
     g.setColour(Colours::white.withAlpha(0.12f));
     g.drawRect(32, 490, 136, 232, 1);
@@ -2692,4 +3078,725 @@ void MrMEditor::paint(Graphics& g) {
         g.setGradientFill(castR);
         g.fillRect(1246, 48, 8, 680);
     }
+}
+
+// ------------------------------------------------------------------ presets
+// Barra superior (v0.7.1): fabrica embutido + usuario em
+// userApplicationDataDirectory/MrM/Presets (mesma pasta em VST3 e
+// standalone). Trocar de preset so escreve parametros (notificando o
+// host); nota ativa continua soando com os novos valores, sem reset.
+
+void MrMEditor::refreshPresetLists() {
+    factoryPresetList = mrm::presets::factoryPresets();
+    userPresetList = mrm::presets::loadUserPresets(
+        mrm::presets::userPresetsDirectory());
+}
+
+std::vector<mrm::presets::Preset> MrMEditor::allPresets() const {
+    std::vector<mrm::presets::Preset> all = factoryPresetList;
+    all.insert(all.end(), userPresetList.begin(), userPresetList.end());
+    return all;
+}
+
+int MrMEditor::currentPresetIndex(
+    const std::vector<mrm::presets::Preset>& all) const {
+    for (int i = 0; i < (int)all.size(); ++i)
+        if (all[(size_t)i].name == currentPresetName
+            && all[(size_t)i].isUser == currentPresetIsUser)
+            return i;
+    return -1;
+}
+
+void MrMEditor::loadPreset(const mrm::presets::Preset& preset) {
+    mrm::presets::applyPreset(processor.apvts, preset);
+    currentPresetName = preset.name;
+    currentPresetCategory = preset.category;
+    currentPresetIsUser = preset.isUser;
+    currentPresetModified = false;
+    presetBaseline = mrm::presets::baselineNormalised(processor.apvts, preset);
+    processor.apvts.state.setProperty("presetName", currentPresetName, nullptr);
+    processor.apvts.state.setProperty("presetIsUser", currentPresetIsUser, nullptr);
+    processor.apvts.state.setProperty("presetModified", false, nullptr);
+    refreshSegmented();
+    updatePresetBar();
+}
+
+void MrMEditor::stepPreset(int direction) {
+    auto all = allPresets();
+    if (all.empty()) return;
+    int index = currentPresetIndex(all);
+    int next = index < 0 ? (direction > 0 ? 0 : (int)all.size() - 1)
+                         : (index + direction + (int)all.size())
+                               % (int)all.size();
+    loadPreset(all[(size_t)next]);
+}
+
+void MrMEditor::showPresetMenu() {
+    refreshPresetLists();  // pega presets salvos em outra instancia
+    auto all = allPresets();
+    int current = currentPresetIndex(all);
+    PopupMenu menu;
+    String lastCategory;
+    PopupMenu categoryMenu;
+    auto flushCategory = [&] {
+        if (lastCategory.isNotEmpty())
+            menu.addSubMenu(lastCategory, categoryMenu);
+        categoryMenu = PopupMenu();
+    };
+    for (int i = 0; i < (int)all.size(); ++i) {
+        const auto& preset = all[(size_t)i];
+        String category = preset.isUser
+                              ? String::fromUTF8("Meus presets")
+                              : preset.category;
+        if (category != lastCategory) {
+            flushCategory();
+            lastCategory = category;
+        }
+        categoryMenu.addItem(i + 1, preset.name, true, i == current);
+    }
+    flushCategory();
+    SafePointer<MrMEditor> safe(this);
+    menu.showMenuAsync(
+        PopupMenu::Options().withTargetComponent(&presetNameButton),
+        [safe, all](int result) {
+            if (safe != nullptr && result >= 1 && result <= (int)all.size())
+                safe->loadPreset(all[(size_t)result - 1]);
+        });
+}
+
+void MrMEditor::updatePresetBar() {
+    mrm::presets::Preset shown;
+    shown.name = currentPresetName;
+    shown.category = currentPresetCategory;
+    presetNameButton.setButtonText(
+        mrm::presets::displayName(shown, currentPresetModified));
+    deletePresetButton.setEnabled(currentPresetIsUser);
+    // Tooltip com a referencia/descricao do preset atual, se houver.
+    String tooltip = String::fromUTF8("Preset atual — clique p/ escolher");
+    for (const auto& preset : allPresets()) {
+        if (preset.name == currentPresetName
+            && preset.isUser == currentPresetIsUser) {
+            if (preset.reference.isNotEmpty())
+                tooltip = preset.reference;
+            if (preset.description.isNotEmpty())
+                tooltip += "\n" + preset.description;
+            break;
+        }
+    }
+    presetNameButton.setTooltip(tooltip);
+}
+
+void MrMEditor::refreshModifiedState() {
+    if (presetBaseline.empty()) return;  // ex.: preset excluido, "*" fica
+    bool modified = mrm::presets::isModified(
+        presetBaseline, mrm::presets::currentNormalised(processor.apvts));
+    if (modified != currentPresetModified) {
+        currentPresetModified = modified;
+        processor.apvts.state.setProperty("presetModified", modified, nullptr);
+        updatePresetBar();
+    }
+}
+
+void MrMEditor::restorePresetIdentity() {
+    currentPresetName = processor.apvts.state
+                            .getProperty("presetName", "Init")
+                            .toString();
+    currentPresetIsUser = (bool)processor.apvts.state.getProperty(
+        "presetIsUser", false);
+    bool savedModified = (bool)processor.apvts.state.getProperty(
+        "presetModified", false);
+    for (const auto& preset : allPresets()) {
+        if (preset.name == currentPresetName
+            && preset.isUser == currentPresetIsUser) {
+            currentPresetCategory = preset.category;
+            presetBaseline = mrm::presets::baselineNormalised(
+                processor.apvts, preset);
+            currentPresetModified = savedModified
+                || mrm::presets::isModified(
+                       presetBaseline,
+                       mrm::presets::currentNormalised(processor.apvts));
+            return;
+        }
+    }
+    // "Init", preset do usuario apagado fora do plugin, ou estado antigo
+    // sem nome: linha de base = som atual; mexer em knob marca "*".
+    currentPresetCategory = {};
+    currentPresetIsUser = false;
+    presetBaseline = mrm::presets::currentNormalised(processor.apvts);
+    currentPresetModified = savedModified;
+}
+
+void MrMEditor::showInfoDialog(const String& title, const String& message) {
+    AlertWindow::showMessageBoxAsync(AlertWindow::InfoIcon, title, message,
+                                     "OK", this);
+}
+
+void MrMEditor::savePresetDialog() {
+    auto* dialog = new AlertWindow(
+        "Salvar preset",
+        String::fromUTF8("Nome do preset (fica na sua pasta de presets, "
+                         "disponível na DAW e no standalone):"),
+        AlertWindow::NoIcon, this);
+    dialog->addTextEditor("name", currentPresetName, "Nome:");
+    dialog->addButton("Salvar", 1, KeyPress(KeyPress::returnKey));
+    dialog->addButton("Cancelar", 0, KeyPress(KeyPress::escapeKey));
+    SafePointer<MrMEditor> safe(this);
+    dialog->enterModalState(
+        true,
+        ModalCallbackFunction::create([safe, dialog](int result) {
+            String name = dialog->getTextEditorContents("name").trim();
+            delete dialog;
+            if (safe == nullptr || result != 1) return;
+            if (name.isEmpty()) {
+                safe->showInfoDialog("Salvar preset",
+                                     String::fromUTF8("Dê um nome ao preset."));
+                return;
+            }
+            auto preset = mrm::presets::captureCurrent(
+                safe->processor.apvts, name);
+            auto directory = mrm::presets::userPresetsDirectory();
+            auto file = mrm::presets::saveUserPreset(directory, preset);
+            if (file == File()) {
+                safe->showInfoDialog(
+                    "Salvar preset",
+                    String::fromUTF8("Não consegui salvar em:\n")
+                        + directory.getFullPathName());
+                return;
+            }
+            // Mesmo nome de preset do usuario sobrescreve o arquivo.
+            safe->refreshPresetLists();
+            preset.file = file;
+            safe->loadPreset(preset);
+        }),
+        false);
+}
+
+void MrMEditor::deletePresetDialog() {
+    if (!currentPresetIsUser) return;
+    String name = currentPresetName;
+    SafePointer<MrMEditor> safe(this);
+    AlertWindow::showOkCancelBox(
+        AlertWindow::QuestionIcon, "Excluir preset",
+        String::fromUTF8("Excluir o preset \"") + name
+            + String::fromUTF8("\"? O som atual continua tocando, "
+                               "mas o arquivo é apagado."),
+        "Excluir", "Cancelar", this,
+        ModalCallbackFunction::create([safe, name](int result) {
+            if (safe == nullptr || result != 1) return;
+            for (const auto& preset : safe->userPresetList) {
+                if (preset.name == name
+                    && mrm::presets::deleteUserPreset(preset)) {
+                    safe->refreshPresetLists();
+                    safe->currentPresetIsUser = false;
+                    safe->currentPresetCategory = {};
+                    safe->presetBaseline.clear();
+                    safe->currentPresetModified = true;  // som sem arquivo
+                    safe->processor.apvts.state.setProperty(
+                        "presetIsUser", false, nullptr);
+                    safe->processor.apvts.state.setProperty(
+                        "presetModified", true, nullptr);
+                    safe->updatePresetBar();
+                    return;
+                }
+            }
+            safe->showInfoDialog(
+                "Excluir preset",
+                String::fromUTF8("Não consegui excluir o arquivo do preset."));
+        }));
+}
+
+void MrMEditor::exportPreset() {
+    auto preset = mrm::presets::captureCurrent(processor.apvts,
+                                               currentPresetName);
+    for (const auto& known : allPresets())
+        if (known.name == currentPresetName
+            && known.isUser == currentPresetIsUser)
+            preset.description = known.description;
+    fileChooser = std::make_unique<FileChooser>(
+        "Exportar preset",
+        File::getSpecialLocation(File::userDocumentsDirectory)
+            .getChildFile(File::createLegalFileName(currentPresetName)
+                          + ".mrmpreset"),
+        "*.mrmpreset;*.json");
+    SafePointer<MrMEditor> safe(this);
+    fileChooser->launchAsync(
+        FileBrowserComponent::saveMode
+            | FileBrowserComponent::canSelectFiles
+            | FileBrowserComponent::warnAboutOverwriting,
+        [safe, preset](const FileChooser& chooser) {
+            if (safe == nullptr) return;
+            auto file = chooser.getResult();
+            if (file == File()) return;
+            if (!file.replaceWithText(mrm::presets::presetToJson(preset)))
+                safe->showInfoDialog(
+                    "Exportar preset",
+                    String::fromUTF8("Não consegui escrever:\n")
+                        + file.getFullPathName());
+        });
+}
+
+void MrMEditor::importPreset() {
+    fileChooser = std::make_unique<FileChooser>(
+        "Importar preset",
+        File::getSpecialLocation(File::userDocumentsDirectory),
+        "*.mrmpreset;*.json");
+    SafePointer<MrMEditor> safe(this);
+    fileChooser->launchAsync(
+        FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+        [safe](const FileChooser& chooser) {
+            if (safe == nullptr) return;
+            auto file = chooser.getResult();
+            if (file == File()) return;
+            auto parsed = mrm::presets::presetFromJson(
+                file.loadFileAsString());
+            int known = 0;
+            if (parsed.has_value())
+                for (const auto& [id, value] : parsed->params) {
+                    (void)value;
+                    if (safe->processor.apvts.getParameter(id) != nullptr)
+                        ++known;
+                }
+            if (!parsed.has_value() || known == 0) {
+                safe->showInfoDialog(
+                    "Importar preset",
+                    String::fromUTF8("Arquivo inválido: não é um preset "
+                                     "do Mr. M (.mrmpreset/.json)."));
+                return;
+            }
+            // Importado vira preset do usuario (persiste na lista).
+            // Colisao de nome ganha sufixo em vez de sobrescrever.
+            auto directory = mrm::presets::userPresetsDirectory();
+            String baseName = parsed->name;
+            for (int suffix = 2;
+                 mrm::presets::fileForUserPreset(directory, parsed->name)
+                     .existsAsFile();
+                 ++suffix)
+                parsed->name = baseName + " " + String(suffix);
+            auto saved = mrm::presets::saveUserPreset(directory, *parsed);
+            if (saved == File()) {
+                safe->showInfoDialog(
+                    "Importar preset",
+                    String::fromUTF8("Não consegui salvar em:\n")
+                        + directory.getFullPathName());
+                return;
+            }
+            safe->refreshPresetLists();
+            parsed->isUser = true;
+            parsed->category = "User";
+            parsed->file = saved;
+            safe->loadPreset(*parsed);
+        });
+}
+
+// ------------------------------------------------------------------ updates
+// Check for Updates (v0.7.1): SOMENTE no clique do botao -- sem check
+// automatico em background. Rede em thread separada com timeout curto;
+// nada baixa nem executa sem confirmacao; download so do repositorio
+// oficial via HTTPS (validado em UpdateChecker.h).
+
+namespace {
+
+mrm::update::Platform currentPlatform() {
+#if JUCE_WINDOWS
+    return mrm::update::Platform::Windows;
+#elif JUCE_MAC
+    return mrm::update::Platform::MacOS;
+#elif JUCE_LINUX
+    return mrm::update::Platform::Linux;
+#else
+    return mrm::update::Platform::Unknown;
+#endif
+}
+
+String platformInstallWarning() {
+#if JUCE_WINDOWS
+    return String::fromUTF8(
+        "O Windows vai pedir confirmação de administrador (UAC) ao abrir "
+        "o instalador.");
+#elif JUCE_MAC
+    return String::fromUTF8(
+        "O instalador do sistema (macOS) vai abrir e pode pedir sua senha "
+        "de administrador.");
+#elif JUCE_LINUX
+    return String::fromUTF8(
+        "O gerenciador de pacotes vai abrir o .deb e pedir sua senha de "
+        "administrador.");
+#else
+    return {};
+#endif
+}
+
+
+// --- HTTP(S) minimo p/ o check for updates ---
+// Windows/macOS: rede nativa do JUCE. Linux: JUCE_USE_CURL=1 exigiria
+// headers do libcurl na compilacao e JUCE_USE_CURL=0 nao faz HTTPS,
+// entao carregamos o libcurl do sistema via dlopen (sem linkar, sem
+// dependencia nova no .deb; se nao houver libcurl, erro honesto).
+// So HTTPS, so as URLs ja validadas pelo UpdateChecker.
+struct HttpResponse {
+    int status = 0;
+    String body;
+};
+
+#if JUCE_LINUX
+struct CurlApi {
+    void* handle = nullptr;
+    void* (*easyInit)() = nullptr;
+    int (*easySetopt)(void*, int, ...) = nullptr;
+    int (*easyPerform)(void*) = nullptr;
+    void (*easyCleanup)(void*) = nullptr;
+    int (*easyGetinfo)(void*, int, ...) = nullptr;
+    void* (*slistAppend)(void*, const char*) = nullptr;
+    void (*slistFreeAll)(void*) = nullptr;
+    int (*globalInit)(long) = nullptr;
+
+    bool load() {
+        if (handle != nullptr) return easyInit != nullptr;
+        for (const char* name : {"libcurl.so.4", "libcurl.so"}) {
+            handle = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+            if (handle != nullptr) break;
+        }
+        if (handle == nullptr) return false;
+        auto sym = [this](const char* n) { return dlsym(handle, n); };
+        easyInit = (decltype(easyInit))sym("curl_easy_init");
+        easySetopt = (decltype(easySetopt))sym("curl_easy_setopt");
+        easyPerform = (decltype(easyPerform))sym("curl_easy_perform");
+        easyCleanup = (decltype(easyCleanup))sym("curl_easy_cleanup");
+        easyGetinfo = (decltype(easyGetinfo))sym("curl_easy_getinfo");
+        slistAppend = (decltype(slistAppend))sym("curl_slist_append");
+        slistFreeAll = (decltype(slistFreeAll))sym("curl_slist_free_all");
+        globalInit = (decltype(globalInit))sym("curl_global_init");
+        if (easyInit == nullptr || easySetopt == nullptr
+            || easyPerform == nullptr || easyCleanup == nullptr)
+            return false;
+        static std::once_flag once;
+        std::call_once(once, [this] {
+            if (globalInit != nullptr) globalInit(3);  // CURL_GLOBAL_ALL
+        });
+        return true;
+    }
+};
+
+struct CurlTransfer {
+    std::string body;
+    FileOutputStream* file = nullptr;
+    long long downloaded = 0;
+    std::function<void(double)> progress;
+    std::function<bool()> shouldAbort;
+    long long expectedSize = 0;
+};
+
+size_t curlWrite(char* ptr, size_t size, size_t nmemb, void* userdata) {
+    auto* transfer = (CurlTransfer*)userdata;
+    size_t bytes = size * nmemb;
+    if (transfer->shouldAbort && transfer->shouldAbort()) return 0;
+    if (transfer->file != nullptr) {
+        if (!transfer->file->write(ptr, bytes)) return 0;
+        transfer->downloaded += (long long)bytes;
+        if (transfer->progress && transfer->expectedSize > 0)
+            transfer->progress((double)transfer->downloaded
+                               / (double)transfer->expectedSize);
+    } else {
+        transfer->body.append(ptr, bytes);
+        if (transfer->body.size() > 4 * 1024 * 1024) return 0;  // teto API
+    }
+    return bytes;
+}
+
+// Executa um GET HTTPS via libcurl (dlopen). Devolve status HTTP (0 se
+// nem conectou). Constantes CURLOPT_* da ABI estavel do libcurl.
+int curlGet(const String& url, const StringArray& headers, int timeoutMs,
+            CurlTransfer& transfer) {
+    CurlApi curl;
+    if (!curl.load()) return 0;
+    void* easy = curl.easyInit();
+    if (easy == nullptr) return 0;
+    void* headerList = nullptr;
+    if (curl.slistAppend != nullptr)
+        for (const auto& header : headers)
+            headerList = curl.slistAppend(headerList, header.toRawUTF8());
+    auto setopt = [&](int option, auto value) {
+        curl.easySetopt(easy, option, value);
+    };
+    setopt(10002, url.toRawUTF8());                    // CURLOPT_URL
+    setopt(20011, (void*)&curlWrite);                  // WRITEFUNCTION
+    setopt(10001, (void*)&transfer);                   // WRITEDATA
+    if (headerList != nullptr) setopt(10023, headerList);  // HTTPHEADER
+    setopt(52, 1L);                                    // FOLLOWLOCATION
+    setopt(68, 5L);                                    // MAXREDIRS
+    setopt(156, (long)timeoutMs);                      // CONNECTTIMEOUT_MS
+    setopt(155, (long)(timeoutMs * 4));                // TIMEOUT_MS total
+    setopt(181, 2L);                                   // PROTOCOLS: HTTPS
+    setopt(182, 2L);                                   // REDIR_PROTOCOLS
+    int result = curl.easyPerform(easy);
+    long status = 0;
+    if (curl.easyGetinfo != nullptr)
+        curl.easyGetinfo(easy, 2097154, &status);      // RESPONSE_CODE
+    if (headerList != nullptr && curl.slistFreeAll != nullptr)
+        curl.slistFreeAll(headerList);
+    curl.easyCleanup(easy);
+    return result == 0 ? (int)status : 0;
+}
+#endif  // JUCE_LINUX
+
+HttpResponse httpGet(const String& url, const StringArray& headers,
+                     int timeoutMs) {
+    HttpResponse response;
+#if JUCE_LINUX
+    CurlTransfer transfer;
+    response.status = curlGet(url, headers, timeoutMs, transfer);
+    if (response.status == 200)
+        response.body = String::fromUTF8(transfer.body.c_str(),
+                                         (int)transfer.body.size());
+#else
+    int status = 0;
+    auto stream = URL(url).createInputStream(
+        URL::InputStreamOptions(URL::ParameterHandling::inAddress)
+            .withConnectionTimeoutMs(timeoutMs)
+            .withExtraHeaders(headers.joinIntoString("\r\n") + "\r\n")
+            .withStatusCode(&status));
+    response.status = status;
+    if (stream != nullptr && status == 200)
+        response.body = stream->readEntireStreamAsString();
+#endif
+    return response;
+}
+
+// Baixa p/ arquivo com progresso (0..1) e cancelamento. Erro vazio = ok.
+String httpDownload(const String& url, const File& target,
+                    long long expectedSize,
+                    const std::function<void(double)>& progress,
+                    const std::function<bool()>& shouldAbort) {
+    target.deleteFile();
+    std::unique_ptr<FileOutputStream> out(target.createOutputStream());
+    if (out == nullptr || !out->openedOk())
+        return String::fromUTF8("Não consegui escrever em:\n")
+             + target.getFullPathName();
+#if JUCE_LINUX
+    CurlTransfer transfer;
+    transfer.file = out.get();
+    transfer.progress = progress;
+    transfer.shouldAbort = shouldAbort;
+    transfer.expectedSize = expectedSize;
+    int status = curlGet(url, {"User-Agent: MrM-Plugin"}, 15000, transfer);
+    out->flush();
+    out.reset();
+    if (shouldAbort && shouldAbort()) {
+        target.deleteFile();
+        return String::fromUTF8("Download cancelado.");
+    }
+    if (status != 200) {
+        target.deleteFile();
+        return String::fromUTF8("Falha de rede ao baixar (HTTP ")
+             + String(status) + ").";
+    }
+    return {};
+#else
+    int status = 0;
+    auto stream = URL(url).createInputStream(
+        URL::InputStreamOptions(URL::ParameterHandling::inAddress)
+            .withConnectionTimeoutMs(15000)
+            .withExtraHeaders("User-Agent: MrM-Plugin\r\n")
+            .withStatusCode(&status));
+    if (stream == nullptr || status != 200) {
+        out.reset();
+        target.deleteFile();
+        return String::fromUTF8("Falha de rede ao baixar (HTTP ")
+             + String(status) + ").";
+    }
+    const long long total = expectedSize > 0 ? expectedSize
+                                             : stream->getTotalLength();
+    std::vector<char> buffer(65536);
+    long long done = 0;
+    while (!stream->isExhausted()) {
+        if (shouldAbort && shouldAbort()) {
+            out.reset();
+            target.deleteFile();
+            return String::fromUTF8("Download cancelado.");
+        }
+        int read = stream->read(buffer.data(), (int)buffer.size());
+        if (read <= 0) break;
+        out->write(buffer.data(), (size_t)read);
+        done += read;
+        if (progress && total > 0) progress((double)done / (double)total);
+    }
+    out->flush();
+    return {};
+#endif
+}
+
+// Download com progresso (janela modal do JUCE, thread propria,
+// cancelavel). Verifica o tamanho final contra o anunciado na release.
+struct InstallerDownload : public ThreadWithProgressWindow {
+    mrm::update::Asset asset;
+    File target;
+    String error;
+    std::function<void(File, String)> onComplete;
+
+    explicit InstallerDownload(mrm::update::Asset a)
+        : ThreadWithProgressWindow(
+              String::fromUTF8("Baixando atualização..."), true, true),
+          asset(std::move(a)) {
+        target = File::getSpecialLocation(File::tempDirectory)
+                     .getChildFile(asset.name);
+    }
+
+    void run() override {
+        setStatusMessage(String::fromUTF8("Baixando ") + asset.name + "...");
+        error = httpDownload(
+            asset.downloadUrl, target, asset.sizeBytes,
+            [this](double fraction) { setProgress(fraction); },
+            [this] { return threadShouldExit(); });
+        if (error.isEmpty() && asset.sizeBytes > 0
+            && target.getSize() != asset.sizeBytes) {
+            error = String::fromUTF8(
+                "Download incompleto (tamanho diferente do anunciado na "
+                "release). Nada foi instalado.");
+            target.deleteFile();
+        }
+    }
+
+    void threadComplete(bool userPressedCancel) override {
+        if (userPressedCancel && error.isEmpty())
+            error = String::fromUTF8("Download cancelado.");
+        auto callback = std::move(onComplete);
+        auto finishedTarget = target;
+        auto finishedError = error;
+        delete this;
+        if (callback) callback(finishedTarget, finishedError);
+    }
+};
+
+}  // namespace
+
+void MrMEditor::checkForUpdates() {
+    if (updateBusy.exchange(true)) return;  // ja verificando
+    updateButton.setButtonText("Verificando...");
+    updateButton.setEnabled(false);
+    SafePointer<MrMEditor> safe(this);
+    std::thread([safe] {
+        auto response = httpGet(
+            mrm::update::kLatestReleaseApiUrl,
+            {"User-Agent: MrM-Plugin",
+             "Accept: application/vnd.github+json"},
+            8000);
+        int status = response.status;
+        String body = response.body;
+        MessageManager::callAsync([safe, status, body] {
+            if (safe == nullptr) return;
+            safe->updateBusy.store(false);
+            safe->updateButton.setButtonText("Check for Updates");
+            safe->updateButton.setEnabled(true);
+            auto release = body.isNotEmpty()
+                               ? mrm::update::parseLatestReleaseJson(
+                                     body.toStdString())
+                               : std::nullopt;
+            if (!release.has_value()) {
+                safe->showInfoDialog(
+                    "Check for Updates",
+                    String::fromUTF8(
+                        "Não foi possível verificar agora (sem conexão ou "
+                        "GitHub indisponível")
+                    + (status != 0 ? ", HTTP " + String(status) : String())
+                    + String::fromUTF8("). Nenhuma alteração foi feita."));
+                return;
+            }
+            if (!mrm::update::isUpdateAvailable(JucePlugin_VersionString,
+                                                release->tag)) {
+                safe->showInfoDialog(
+                    "Check for Updates",
+                    String::fromUTF8("Você já está na versão mais recente (")
+                        + JucePlugin_VersionString + ").");
+                return;
+            }
+            safe->showUpdateDialog(*release);
+        });
+    }).detach();
+}
+
+void MrMEditor::showUpdateDialog(const mrm::update::Release& release) {
+    auto asset = mrm::update::chooseAsset(release, currentPlatform());
+    String message = String::fromUTF8("Versão atual: ")
+                   + JucePlugin_VersionString
+                   + String::fromUTF8("\nNova versão: ")
+                   + String::fromUTF8(release.tag.c_str());
+    auto notes = mrm::update::summarizeNotes(release.notes);
+    if (!notes.empty())
+        message += String::fromUTF8("\n\nNovidades:\n")
+                 + String::fromUTF8(notes.c_str());
+    if (asset.has_value()) {
+        message += String::fromUTF8("\n\nBaixar e instalar agora? ")
+                 + platformInstallWarning();
+        if (asset->sizeBytes > 0)
+            message += String::fromUTF8("\nDownload: ")
+                     + String(asset->sizeBytes / (1024.0 * 1024.0), 1)
+                     + " MB (" + String::fromUTF8(asset->name.c_str()) + ").";
+    } else {
+        message += String::fromUTF8(
+            "\n\nEsta release não traz instalador p/ este sistema. "
+            "Você pode abrir a página da release no navegador.");
+    }
+    auto* dialog = new AlertWindow(
+        String::fromUTF8("Nova versão disponível"), message,
+        AlertWindow::InfoIcon, this);
+    if (asset.has_value())
+        dialog->addButton("Baixar e instalar", 1,
+                          KeyPress(KeyPress::returnKey));
+    else
+        dialog->addButton(String::fromUTF8("Abrir página da release"), 2);
+    dialog->addButton(String::fromUTF8("Agora não"), 0,
+                      KeyPress(KeyPress::escapeKey));
+    SafePointer<MrMEditor> safe(this);
+    dialog->enterModalState(
+        true,
+        ModalCallbackFunction::create(
+            [safe, dialog, asset, release](int result) {
+                delete dialog;
+                if (safe == nullptr) return;
+                if (result == 1 && asset.has_value())
+                    safe->downloadAndLaunchInstaller(
+                        *asset, String::fromUTF8(release.tag.c_str()));
+                else if (result == 2
+                         && release.htmlUrl.rfind(
+                                "https://github.com/"
+                                "GabrielMirandaFigueiredo/Mr-M-VST3/releases/",
+                                0) == 0)
+                    URL(release.htmlUrl).launchInDefaultBrowser();
+            }),
+        false);
+}
+
+void MrMEditor::downloadAndLaunchInstaller(const mrm::update::Asset& asset,
+                                           const String& tag) {
+    (void)tag;
+    if (!mrm::update::isAllowedDownloadUrl(asset.downloadUrl)) {
+        showInfoDialog("Check for Updates",
+                       String::fromUTF8("URL de download fora do "
+                                        "repositório oficial — recusado."));
+        return;
+    }
+    auto* download = new InstallerDownload(asset);
+    SafePointer<MrMEditor> safe(this);
+    download->onComplete = [safe](File target, String error) {
+        if (safe == nullptr) return;
+        if (error.isNotEmpty()) {
+            safe->showInfoDialog("Check for Updates", error);
+            return;
+        }
+        if (!target.startAsProcess()) {
+            safe->showInfoDialog(
+                "Check for Updates",
+                String::fromUTF8("Baixei o instalador, mas não consegui "
+                                 "abri-lo automaticamente:\n")
+                    + target.getFullPathName());
+            return;
+        }
+        safe->showInfoDialog(
+            "Check for Updates",
+            String::fromUTF8(
+                "Atualização baixada e instalador iniciado. Feche a DAW para "
+                "concluir a instalação e reabra o plugin para aplicar as "
+                "atualizações."));
+    };
+    download->launchThread();  // janela de progresso modal, cancelavel
 }

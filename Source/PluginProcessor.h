@@ -34,9 +34,17 @@ public:
     juce::AudioProcessorValueTreeState apvts;
     juce::MidiKeyboardState keyboardState;
 
-    // Rodas da interface (pitch/mod), lidas na thread de audio.
-    std::atomic<float> uiPitchBend{0.0f};  // -1..1
-    std::atomic<float> uiModWheel{0.0f};   // 0..1
+    // Estado UNICO das rodas pitch/mod (last-writer-wins): interface e
+    // MIDI escrevem no mesmo lugar; o processBlock so le e aplica ao
+    // motor (nunca reaplica valor velho por cima do controlador).
+    mrm::WheelState wheels;
+    // Nomes legados mantidos para o editor: sao REFERENCIAS para os
+    // atomics de `wheels`, nao estados separados. O editor escreve neles
+    // ao arrastar as rodas e deve refletir o valor na tela via timer
+    // (setValue sem notificacao, sem escrever de volta) para a roda
+    // acompanhar o controlador MIDI.
+    std::atomic<float>& uiPitchBend;  // -1..1, = wheels.pitchBend
+    std::atomic<float>& uiModWheel;   // 0..1, = wheels.modWheel
     // Lampada OVERLOAD: envelope do drive do external input, normalizado
     // (1,0 = limiar de acendimento; ver Engine.h kOverloadThreshold).
     std::atomic<float> overloadLevel{0.0f};

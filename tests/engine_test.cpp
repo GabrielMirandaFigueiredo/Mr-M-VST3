@@ -609,6 +609,462 @@ int main() {
                   && std::abs(d.unisonDetuneCents - 14.0) < 1e-9,
               "extras: defaults fieis (leg/vel/drift/uni)", d.driftCents);
     }
+
+    // ================= v0.7.1: correcoes motor+processor =================
+    {   // A: arbitragem das rodas last-writer-wins (estado unico).
+        WheelState w;
+        w.setPitchFromMidi(16383);
+        check(w.pitchBend.load() > 0.999f, "rodas: MIDI pitch max ~+1", w.pitchBend.load());
+        w.setModFromMidi(127);
+        check(w.modWheel.load() == 1.0f, "rodas: CC1 max = 1", w.modWheel.load());
+        w.setPitchFromUi(-0.5f);  // interface escreve por ultimo: manda ela
+        check(w.pitchBend.load() == -0.5f, "rodas: UI sobrescreve MIDI", w.pitchBend.load());
+        w.setPitchFromMidi(8192);  // controlador de volta ao centro
+        check(w.pitchBend.load() == 0.0f, "rodas: MIDI sobrescreve UI", w.pitchBend.load());
+        w.reset();                 // CC121
+        check(w.pitchBend.load() == 0.0f && w.modWheel.load() == 0.0f,
+              "rodas: reset zera pitch e mod", w.modWheel.load());
+        // Cenario do bug principal: bend do controlador aplicado bloco a
+        // bloco a partir do estado unico NAO e apagado (antes o estado da
+        // interface, em 0, era reaplicado por cima a cada bloco).
+        Engine e; e.prepare(48000.0); e.setParams(cleanPatch());
+        WheelState wheels; wheels.setPitchFromMidi(16383);  // +7 st
+        e.noteOn(45, 0.9);  // 110 Hz -> ~164,8 Hz
+        std::vector<float> a(48000);
+        for (int block = 0; block < 100; ++block) {
+            e.setPitchBend(wheels.pitchBend.load() * 7.0);  // como o processor
+            e.setModWheel(wheels.modWheel.load());
+            for (int i = 0; i < 480; ++i) a[(size_t)(block * 480 + i)] = (float)e.processSample();
+        }
+        double hz = measureHz(a, 0.3, 1.0);
+        check(std::abs(hz - 164.8) < 5.0, "rodas: bend MIDI persiste entre blocos", hz);
+        check(e.currentPitchBendSemis() > 6.99, "rodas: bend assentado em +7 st",
+              e.currentPitchBendSemis());
+    }
+    {   // A: suavizacao de bend/mod converge sem degrau (tau ~4 ms).
+        Engine e; e.prepare(48000.0); e.setParams(cleanPatch());
+        e.setPitchBend(7.0); e.setModWheel(1.0);
+        e.processSample();
+        check(e.currentPitchBendSemis() < 0.1 && e.currentModWheel() < 0.01,
+              "suavizacao: 1a amostra sem degrau", e.currentPitchBendSemis());
+        for (int i = 0; i < 960; ++i) e.processSample();  // 20 ms
+        check(e.currentPitchBendSemis() > 6.9 && e.currentModWheel() > 0.99,
+              "suavizacao: converge em ~20 ms", e.currentPitchBendSemis());
+        e.setPitchBend(0.0);  // mola da pitch wheel: volta suave
+        e.processSample();
+        check(e.currentPitchBendSemis() > 6.9, "suavizacao: retorno sem corte seco",
+              e.currentPitchBendSemis());
+        for (int i = 0; i < 4800; ++i) e.processSample();  // 100 ms
+        check(std::abs(e.currentPitchBendSemis()) < 0.01,
+              "suavizacao: retorno assenta no centro", e.currentPitchBendSemis());
+    }
+    {   // B: CC64 sustain (mono, poly e fallback da pilha).
+        Params p = cleanPatch();
+        Engine e; e.prepare(48000.0); e.setParams(p);
+        e.noteOn(45, 0.9);
+        std::vector<float> a(48000 * 2);
+        for (int i = 0; i < 96000; ++i) {
+            if (i == 12000) e.setSustainPedal(true);
+            if (i == 24000) e.noteOff(45);          // pedal segura
+            if (i == 60000) e.setSustainPedal(false);  // solta: release
+            a[(size_t)i] = (float)e.processSample();
+        }
+        check(rms(a, 36000, 57600) > 0.05, "CC64 mono: nota segurada pelo pedal",
+              rms(a, 36000, 57600));
+        check(rms(a, 84000, 96000) < 0.005, "CC64 mono: pedal subindo solta",
+              rms(a, 84000, 96000));
+        // Fallback: pedal segura a grave solta; ao subir, a aguda assume.
+        Engine e2; e2.prepare(48000.0); e2.setParams(p);
+        e2.noteOn(45, 0.9); e2.noteOn(57, 0.9);
+        std::vector<float> b(48000 * 2);
+        for (int i = 0; i < 96000; ++i) {
+            if (i == 12000) e2.setSustainPedal(true);
+            if (i == 24000) e2.noteOff(45);
+            if (i == 60000) e2.setSustainPedal(false);
+            b[(size_t)i] = (float)e2.processSample();
+        }
+        check(std::abs(measureHz(b, 0.6, 1.2) - 110.0) < 4.0,
+              "CC64 mono: grave sustentada nao cai p/ aguda", measureHz(b, 0.6, 1.2));
+        check(std::abs(measureHz(b, 1.4, 1.95) - 220.0) < 6.0,
+              "CC64 mono: aguda assume ao subir o pedal", measureHz(b, 1.4, 1.95));
+        // Poly: acorde sustentado pelo pedal.
+        Params pp = cleanPatch(); pp.mode = 1;
+        Engine e3; e3.prepare(48000.0); e3.setParams(pp);
+        e3.noteOn(45, 0.9); e3.noteOn(52, 0.9);
+        for (int i = 0; i < 12000; ++i) e3.processSample();
+        e3.setSustainPedal(true);
+        e3.noteOff(45); e3.noteOff(52);
+        std::vector<float> c(48000);
+        for (auto& s2 : c) s2 = (float)e3.processSample();
+        check(e3.activeVoiceCount() == 2 && rms(c, 24000, 48000) > 0.03,
+              "CC64 poly: acorde sustentado", rms(c, 24000, 48000));
+        e3.setSustainPedal(false);
+        for (int i = 0; i < 48000; ++i) e3.processSample();
+        check(e3.activeVoiceCount() == 0, "CC64 poly: solta ao subir o pedal",
+              e3.activeVoiceCount());
+        // allNotesOff com pedal apertado solta mesmo assim; sem nota presa.
+        Engine e4; e4.prepare(48000.0); e4.setParams(p);
+        e4.noteOn(45, 0.9);
+        for (int i = 0; i < 12000; ++i) e4.processSample();
+        e4.setSustainPedal(true); e4.noteOff(45); e4.allNotesOff();
+        std::vector<float> d(48000);
+        for (auto& s2 : d) s2 = (float)e4.processSample();
+        check(rms(d, 24000, 48000) < 0.005, "CC123 c/ pedal: solta tudo",
+              rms(d, 24000, 48000));
+        e4.setSustainPedal(false); e4.noteOn(45, 0.9);
+        std::vector<float> d2(24000);
+        for (auto& s2 : d2) s2 = (float)e4.processSample();
+        check(rms(d2, 12000, 24000) > 0.05, "CC123 c/ pedal: nota nova soa",
+              rms(d2, 12000, 24000));
+    }
+    {   // B: CC120 corte imediato; CC121 reset de controladores.
+        Params p = cleanPatch();
+        p.ampEnv = {0.003, 0.3, 0.9, 2.0};  // release longo: cauda seria audivel
+        Engine e; e.prepare(48000.0); e.setParams(p);
+        e.noteOn(45, 0.95);
+        for (int i = 0; i < 24000; ++i) e.processSample();
+        e.allSoundOff();
+        std::vector<float> a(24000);
+        for (auto& s2 : a) s2 = (float)e.processSample();
+        check(e.activeVoiceCount() == 0, "CC120: nenhuma voz ativa", e.activeVoiceCount());
+        check(rms(a, 240, 24000) < 0.002, "CC120: silencio imediato (sem cauda)",
+              rms(a, 240, 24000));
+        // CC121: bend/mod zeram e o pedal solta o que segurava.
+        Engine e2; e2.prepare(48000.0); e2.setParams(cleanPatch());
+        e2.setPitchBend(7.0); e2.setModWheel(1.0);
+        e2.noteOn(45, 0.9);
+        for (int i = 0; i < 24000; ++i) e2.processSample();
+        e2.setSustainPedal(true); e2.noteOff(45);
+        e2.resetControllers();
+        std::vector<float> b(48000);
+        for (auto& s2 : b) s2 = (float)e2.processSample();
+        check(std::abs(e2.currentPitchBendSemis()) < 0.01
+                  && e2.currentModWheel() < 0.01 && !e2.sustainPedalDown(),
+              "CC121: bend/mod/pedal resetados", e2.currentPitchBendSemis());
+        check(rms(b, 36000, 48000) < 0.005, "CC121: nota do pedal liberada",
+              rms(b, 36000, 48000));
+    }
+    {   // C: DC blocker e noise consistentes entre sample rates.
+        auto renderSr = [](Params p, int note, double sr, double secs) {
+            Engine e; e.prepare(sr); e.setParams(p); e.noteOn(note, 0.95);
+            std::vector<float> a((size_t)(secs * sr));
+            for (auto& s2 : a) s2 = (float)e.processSample();
+            return a;
+        };
+        auto rmsDb = [](const std::vector<float>& v, size_t from) {
+            return 10.0 * std::log10(rms(v, from, v.size()) * rms(v, from, v.size()));
+        };
+        Params tri = cleanPatch(); tri.volume = 1.0;
+        double tri48 = rmsDb(renderSr(tri, 36, 48000, 2.0), 24000);  // 65,4 Hz
+        double tri96 = rmsDb(renderSr(tri, 36, 96000, 2.0), 48000);
+        double tri192 = rmsDb(renderSr(tri, 36, 192000, 2.0), 96000);
+        check(std::abs(tri96 - tri48) < 0.5, "DC blocker: 65 Hz 96k vs 48k (dB)",
+              tri96 - tri48);
+        check(std::abs(tri192 - tri48) < 0.5, "DC blocker: 65 Hz 192k vs 48k (dB)",
+              tri192 - tri48);
+        for (int pink = 0; pink < 2; ++pink) {
+            Params np = cleanPatch();
+            np.oscLevel = {{0.0, 0.0, 0.0}};
+            np.noiseLevel = 1.0; np.noisePink = pink != 0;
+            np.cutoffHz = 20000; np.volume = 1.0;
+            double n48 = rmsDb(renderSr(np, 60, 48000, 2.0), 24000);
+            double n96 = rmsDb(renderSr(np, 60, 96000, 2.0), 48000);
+            double n192 = rmsDb(renderSr(np, 60, 192000, 2.0), 96000);
+            char name[64];
+            std::snprintf(name, sizeof(name), "noise %s: 96k vs 48k (dB)",
+                          pink ? "rosa" : "branco");
+            check(std::abs(n96 - n48) < 0.5, name, n96 - n48);
+            std::snprintf(name, sizeof(name), "noise %s: 192k vs 48k (dB)",
+                          pink ? "rosa" : "branco");
+            check(std::abs(n192 - n48) < 0.5, name, n192 - n48);
+        }
+    }
+    {   // C: pico <= 0,99 mesmo com tudo no maximo e feedback.
+        Params all; all.oscLevel = {{1.0, 1.0, 1.0}}; all.noiseLevel = 1.0;
+        all.extOn = true; all.extLevel = 1.0; all.volume = 1.0;
+        all.resonance = 0.9; all.cutoffHz = 2000;
+        for (int mode = 0; mode < 3; ++mode) {
+            Params q = all; q.mode = mode;
+            Engine e; e.prepare(48000.0); e.setParams(q);
+            e.noteOn(45, 1.0);
+            if (mode == 1) { e.noteOn(52, 1.0); e.noteOn(57, 1.0); e.noteOn(64, 1.0); }
+            std::vector<float> a(48000 * 3);
+            for (auto& s2 : a) s2 = (float)e.processSample();
+            char name[64];
+            std::snprintf(name, sizeof(name), "pico <= 0,99 tudo max (modo %d)", mode);
+            check(allFinite(a) && peak(a) <= 0.99, name, peak(a));
+        }
+    }
+    {   // C: NaN/Inf na entrada externa nao envenena overload nem a saida.
+        Params p = cleanPatch();
+        p.oscLevel = {{0.0, 0.0, 0.0}};
+        p.cutoffHz = 8000; p.extOn = true; p.extLevel = 0.5;
+        Engine e; e.prepare(48000.0); e.setParams(p);
+        e.noteOn(45, 0.9);
+        bool finite = true;
+        const double bad[] = {std::nan(""), HUGE_VAL, -HUGE_VAL};
+        for (int i = 0; i < 48000; ++i) {
+            double ext = (i % 1000 < 3) ? bad[i % 3]
+                       : 0.7 * std::sin(2.0 * kPi * 220.0 * i / 48000.0);
+            finite = finite && std::isfinite(e.processSample(ext));
+        }
+        check(finite && std::isfinite(e.overloadLevel()),
+              "NaN/Inf externo: saida e overload finitos", e.overloadLevel());
+        check(e.overloadLevel() >= 1.0, "NaN/Inf externo: lampada ainda responde",
+              e.overloadLevel());
+        for (int i = 0; i < 48000; ++i) e.processSample(0.0);
+        check(e.overloadLevel() < 0.1, "NaN/Inf externo: envelope decai normal",
+              e.overloadLevel());
+    }
+    {   // D: sustain suavizado (sem degrau), attack/decay intactos.
+        Envelope env; env.prepare(48000.0);
+        env.setParams({0.001, 0.05, 0.2, 0.015});
+        env.noteOn();
+        for (int i = 0; i < 48000; ++i) env.process();  // assenta no sustain
+        check(std::abs(env.value() - 0.2) < 0.01, "sustain: assenta no knob", env.value());
+        env.setParams({0.001, 0.05, 1.0, 0.015});  // automacao em degrau
+        double after1 = env.process();
+        check(after1 < 0.25, "sustain: sem degrau instantaneo", after1);
+        for (int i = 0; i < 4800; ++i) env.process();  // 100 ms
+        check(env.value() > 0.95, "sustain: converge p/ novo knob", env.value());
+    }
+    {   // E: velocity nova vale em legato (e no fallback da pilha).
+        Params p = cleanPatch();
+        p.velocityAmount = 1.0; p.legato = true;
+        Engine e; e.prepare(48000.0); e.setParams(p);
+        e.noteOn(45, 0.2);
+        std::vector<float> a(48000);
+        for (int i = 0; i < 48000; ++i) {
+            if (i == 24000) e.noteOn(41, 1.0);  // mais grave, legato
+            a[(size_t)i] = (float)e.processSample();
+        }
+        double ratio = rms(a, 36000, 48000) / rms(a, 12000, 24000);
+        check(ratio > 2.5, "velocity legato: nova velocity vale (razao)", ratio);
+        Engine e2; e2.prepare(48000.0); e2.setParams(p);
+        e2.noteOn(45, 1.0); e2.noteOn(57, 0.2);  // aguda entra na pilha
+        std::vector<float> b(48000);
+        for (int i = 0; i < 48000; ++i) {
+            if (i == 24000) e2.noteOff(45);  // 57 assume com a velocity dela
+            b[(size_t)i] = (float)e2.processSample();
+        }
+        double ratio2 = rms(b, 36000, 48000) / rms(b, 12000, 24000);
+        check(ratio2 < 0.45, "velocity fallback: usa a da nota que assume", ratio2);
+    }
+    {   // F: troca de modo com nota segurada continua soando, sem prender.
+        Params mono = cleanPatch();
+        Params poly = mono; poly.mode = 1;
+        Params uni = mono; uni.mode = 2;
+        Engine e; e.prepare(48000.0); e.setParams(mono);
+        e.noteOn(45, 0.9);
+        std::vector<float> a(48000 * 2);
+        for (int i = 0; i < 96000; ++i) {
+            if (i == 24000) e.setParams(poly);   // mono -> poly segurando
+            if (i == 60000) e.noteOff(45);
+            a[(size_t)i] = (float)e.processSample();
+        }
+        check(rms(a, 36000, 57600) > 0.05, "modo mono->poly: nota continua",
+              rms(a, 36000, 57600));
+        check(rms(a, 84000, 96000) < 0.005, "modo mono->poly: solta sem prender",
+              rms(a, 84000, 96000));
+        Engine e2; e2.prepare(48000.0); e2.setParams(poly);
+        e2.noteOn(45, 0.9); e2.noteOn(52, 0.9);
+        std::vector<float> b(48000 * 2);
+        for (int i = 0; i < 96000; ++i) {
+            if (i == 24000) e2.setParams(mono);  // acorde -> mono (mais grave)
+            if (i == 60000) { e2.noteOff(45); e2.noteOff(52); }
+            b[(size_t)i] = (float)e2.processSample();
+        }
+        check(rms(b, 36000, 57600) > 0.05
+                  && std::abs(measureHz(b, 0.8, 1.2) - 110.0) < 4.0,
+              "modo poly->mono: mais grave continua", measureHz(b, 0.8, 1.2));
+        check(rms(b, 84000, 96000) < 0.005, "modo poly->mono: solta sem prender",
+              rms(b, 84000, 96000));
+        Engine e3; e3.prepare(48000.0); e3.setParams(mono);
+        e3.noteOn(45, 0.9);
+        for (int i = 0; i < 12000; ++i) e3.processSample();
+        e3.setParams(uni);
+        std::vector<float> c(24000);
+        for (auto& s2 : c) s2 = (float)e3.processSample();
+        check(e3.activeVoiceCount() == 4 && rms(c, 12000, 24000) > 0.05,
+              "modo mono->unison: 4 vozes soando", rms(c, 12000, 24000));
+        // Com pedal: nota so sustentada pelo pedal atravessa a troca e
+        // continua respondendo ao pedal (nao fica presa).
+        Engine e4; e4.prepare(48000.0); e4.setParams(mono);
+        e4.noteOn(45, 0.9);
+        for (int i = 0; i < 12000; ++i) e4.processSample();
+        e4.setSustainPedal(true); e4.noteOff(45);
+        e4.setParams(poly);
+        std::vector<float> d(48000);
+        for (auto& s2 : d) s2 = (float)e4.processSample();
+        check(rms(d, 24000, 48000) > 0.05, "modo c/ pedal: nota atravessa a troca",
+              rms(d, 24000, 48000));
+        e4.setSustainPedal(false);
+        std::vector<float> d2(48000);
+        for (auto& s2 : d2) s2 = (float)e4.processSample();
+        check(rms(d2, 36000, 48000) < 0.005, "modo c/ pedal: pedal solta depois",
+              rms(d2, 36000, 48000));
+    }
+
+    {   // Noise do mixer audivel (relato: "noise nao funciona"): com
+        // switch on + volume alto ele soa; desligado/zerado, silencio.
+        // De fabrica vem noiseOn=false E noiseLevel=0 (fiel ao original):
+        // os dois precisam ser levantados, e o noise e gated pela nota.
+        for (int pink = 0; pink < 2; ++pink) {
+            Params p;  // defaults de fabrica, so o noise ligado no maximo
+            p.oscLevel = {{0.0, 0.0, 0.0}};
+            p.noiseLevel = 1.0; p.noisePink = pink != 0;
+            auto a = play(p, 45, 2.0);
+            char name[64];
+            std::snprintf(name, sizeof(name), "noise %s max c/ defaults: audivel",
+                          pink ? "rosa" : "branco");
+            check(rms(a, 48000, 96000) > 0.012, name, rms(a, 48000, 96000));
+            Params open = p; open.cutoffHz = 12000; open.contourOctaves = 0.0;
+            auto b = play(open, 45, 2.0);
+            std::snprintf(name, sizeof(name), "noise %s max filtro aberto: RMS",
+                          pink ? "rosa" : "branco");
+            check(rms(b, 48000, 96000) > 0.04, name, rms(b, 48000, 96000));
+        }
+        Params off; off.oscLevel = {{0.0, 0.0, 0.0}}; off.noiseLevel = 0.0;
+        check(rms(play(off, 45, 1.0), 24000, 48000) < 0.001,
+              "noise desligado/zerado: silencio", rms(play(off, 45, 1.0), 24000, 48000));
+        // Volume do noise controla o nivel (metade ~ -6 dB).
+        Params half; half.oscLevel = {{0.0, 0.0, 0.0}};
+        half.noiseLevel = 0.5; half.cutoffHz = 12000; half.contourOctaves = 0.0;
+        Params full = half; full.noiseLevel = 1.0;
+        double ratio = rms(play(full, 45, 2.0), 48000, 96000)
+                     / rms(play(half, 45, 2.0), 48000, 96000);
+        check(ratio > 1.4 && ratio < 2.6, "noise: volume controla nivel (razao)", ratio);
+    }
+    {   // External input/feedback (relato: "nao esta funcionando como
+        // deveria"): switch nasce ligado c/ volume 0 (knob funciona de
+        // cara, som inicial identico), varredura de volume satura de
+        // forma monotonica e obvia ja no meio do curso, switch off nao
+        // faz nada no audio, externo roteado ganha e satura, e o topo
+        // grita controlado sem passar de 0,99 nem travar em DC.
+        Params def;
+        check(def.extOn && def.extLevel == 0.0,
+              "ext: default switch on, volume 0", def.extLevel);
+        auto maxDiff = [](const std::vector<float>& a,
+                          const std::vector<float>& b) {
+            double m = 0.0;
+            for (size_t i = 0; i < a.size() && i < b.size(); ++i)
+                m = std::max(m, (double)std::abs(a[i] - b[i]));
+            return m;
+        };
+        Params defOff = def; defOff.extOn = false; defOff.driftCents = 0.0;
+        Params defOn = def; defOn.driftCents = 0.0;
+        check(maxDiff(play(defOn, 45, 1.0), play(defOff, 45, 1.0)) == 0.0,
+              "ext: default c/ volume 0 = som inicial identico", 0.0);
+        // Varredura feedback, patch de fabrica (janela longa: o batimento
+        // dos 2 osciladores desafinados pede media de segundos).
+        auto feedbackRms = [](double level, bool closed, double* pk,
+                              double* maxOverload) {
+            Params p; p.driftCents = 0.0; p.extOn = true; p.extLevel = level;
+            if (closed) { p.cutoffHz = 300; p.contourOctaves = 0.0; }
+            Engine e; e.prepare(48000.0); e.setParams(p); e.noteOn(45, 0.95);
+            double ss = 0.0; *pk = 0.0; *maxOverload = 0.0;
+            for (int i = 0; i < 48000 * 4; ++i) {
+                double s = e.processSample();
+                if (i >= 48000) {
+                    ss += s * s;
+                    *pk = std::max(*pk, std::abs(s));
+                    *maxOverload = std::max(*maxOverload, e.overloadLevel());
+                }
+            }
+            return std::sqrt(ss / (48000.0 * 3));
+        };
+        double pk = 0.0, ov = 0.0;
+        double r0 = feedbackRms(0.0, false, &pk, &ov);
+        double r3 = feedbackRms(0.3, false, &pk, &ov);
+        double r5 = feedbackRms(0.5, false, &pk, &ov);
+        double ov5 = ov;
+        double r7 = feedbackRms(0.7, false, &pk, &ov);
+        double r10 = feedbackRms(1.0, false, &pk, &ov);
+        check(r3 > r0 * 1.15 && r5 > r3 * 1.1 && r7 > r5 * 1.1
+                  && r10 > r7 * 1.08,
+              "ext feedback: RMS monotonico 0/3/5/7/10", r10 / r0);
+        check(r5 / r0 > 1.5, "ext feedback: obvio ja em 5/10 (razao RMS)",
+              r5 / r0);
+        check(r10 / r0 > 2.2 && pk <= 0.99,
+              "ext feedback: 10/10 forte, pico <= 0,99", pk);
+        check(ov5 >= 1.0, "ext feedback: OVERLOAD acende ate 5/10", ov5);
+        double c0 = feedbackRms(0.0, true, &pk, &ov);
+        double c5 = feedbackRms(0.5, true, &pk, &ov);
+        double c10 = feedbackRms(1.0, true, &pk, &ov);
+        check(c5 > c0 * 1.3 && c10 > c5 * 1.1 && pk <= 0.99,
+              "ext feedback filtro fechado: tambem satura", c10 / c0);
+        // Switch off: girar o knob nao muda amostra nenhuma (so a lampada).
+        Params off0; off0.driftCents = 0.0; off0.extOn = false; off0.extLevel = 0.0;
+        Params off10 = off0; off10.extLevel = 1.0;
+        check(maxDiff(play(off0, 45, 2.0), play(off10, 45, 2.0)) == 0.0,
+              "ext switch off: knob sem efeito no audio", 0.0);
+        // Externo roteado: ganho monotonico + saturacao do pre (H3).
+        auto extSine = [](double level, double cutoff, bool held, bool on) {
+            Params p; p.driftCents = 0.0; p.oscLevel = {{0.0, 0.0, 0.0}};
+            p.cutoffHz = cutoff; p.contourOctaves = 0.0;
+            p.ampEnv = {0.003, 0.1, 1.0, 0.015};
+            p.extOn = on; p.extLevel = level;
+            Engine e; e.prepare(48000.0); e.setParams(p);
+            if (held) e.noteOn(45, 0.95);
+            std::vector<float> a(72000);
+            for (size_t i = 0; i < a.size(); ++i)
+                a[i] = (float)e.processSample(
+                    0.7 * std::sin(2.0 * kPi * 220.0 * (double)i / 48000.0));
+            return a;
+        };
+        auto harmAmp = [](const std::vector<float>& a, double freq) {
+            double re = 0.0, im = 0.0;
+            for (size_t i = 24000; i < a.size(); ++i) {
+                double w = 0.5 - 0.5 * std::cos(2.0 * kPi * (double)(i - 24000)
+                                                / (double)(a.size() - 24001));
+                double ph = 2.0 * kPi * freq * (double)(i - 24000) / 48000.0;
+                re += a[i] * w * std::cos(ph);
+                im -= a[i] * w * std::sin(ph);
+            }
+            return 4.0 * std::sqrt(re * re + im * im) / (double)(a.size() - 24000);
+        };
+        double e1 = rms(extSine(0.1, 8000, true, true), 24000, 72000);
+        double e3 = rms(extSine(0.3, 8000, true, true), 24000, 72000);
+        auto a5 = extSine(0.5, 8000, true, true);
+        double e5 = rms(a5, 24000, 72000);
+        auto a10 = extSine(1.0, 8000, true, true);
+        double e10 = rms(a10, 24000, 72000);
+        check(e1 < e3 && e3 < e5 && e5 < e10 && e5 > 0.18,
+              "ext roteado: ganho monotonico, forte em 5/10", e5);
+        double h3at10 = harmAmp(a10, 660.0) / harmAmp(a10, 220.0);
+        check(h3at10 > 0.08, "ext roteado: pre satura em 10/10 (H3/H1)",
+              h3at10);
+        check(rms(extSine(0.5, 120, true, true), 24000, 72000) < e5 / 8.0,
+              "ext roteado: passa pelo filtro (cutoff 120)", e5);
+        check(rms(extSine(0.5, 8000, true, false), 24000, 72000) < 0.005,
+              "ext roteado: switch off corta", 0.0);
+        check(rms(extSine(0.5, 8000, false, true), 24000, 72000) < 0.005,
+              "ext roteado: envelope gateia sem nota", 0.0);
+        // Grito controlado: sem oscilador, excitado e depois sem fonte,
+        // 10/10 auto-sustenta finito; 5/10 decai (sem latch de DC).
+        auto selfSustain = [](double level) {
+            Params p; p.driftCents = 0.0; p.oscLevel = {{0.0, 0.0, 0.0}};
+            p.cutoffHz = 8000; p.contourOctaves = 0.0;
+            p.ampEnv = {0.003, 0.1, 1.0, 0.015};
+            p.extOn = true; p.extLevel = level;
+            Engine e; e.prepare(48000.0); e.setParams(p); e.noteOn(45, 0.95);
+            double ss = 0.0, pk2 = 0.0; bool fin = true;
+            for (int i = 0; i < 48000 * 3; ++i) {
+                double ext = i < 48000
+                    ? 0.7 * std::sin(2.0 * kPi * 220.0 * i / 48000.0) : 0.0;
+                double s = e.processSample(ext);
+                fin = fin && std::isfinite(s);
+                if (i >= 96000) { ss += s * s; pk2 = std::max(pk2, std::abs(s)); }
+            }
+            return fin && pk2 <= 0.99 ? std::sqrt(ss / 48000.0) : -1.0;
+        };
+        double scream = selfSustain(1.0);
+        check(scream > 0.05,
+              "ext feedback 10/10: auto-sustenta controlado", scream);
+        double decayed = selfSustain(0.5);
+        check(decayed >= 0.0 && decayed < 0.01,
+              "ext feedback 5/10: decai sem fonte (sem latch DC)", decayed);
+    }
     std::printf(failures ? "\n%d teste(s) falharam\n" : "\nTodos os testes passaram\n", failures);
     return failures ? 1 : 0;
 }

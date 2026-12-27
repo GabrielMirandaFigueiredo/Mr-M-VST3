@@ -104,7 +104,9 @@ AudioProcessorValueTreeState::ParameterLayout MrMProcessor::createLayout() {
     layout.add(boolParam("legato", "Legato", true));
     layout.add(choiceParam("mode", "Mode", {"Mono", "Poly", "Unison"}, 0));
     layout.add(floatParam("unisonDetune", "Unison Detune (cents)", 0.0f, 50.0f, 14.0f));
-    layout.add(boolParam("extOn", "External Input On", false));
+    // Nasce ligado com volume 0: som inicial identico, mas o knob
+    // EXTERNAL INPUT VOLUME funciona de cara (feedback classico).
+    layout.add(boolParam("extOn", "External Input On", true));
     layout.add(boolParam("power", "Power", true));
     return layout;
 }
@@ -115,7 +117,9 @@ MrMProcessor::MrMProcessor()
                          .withOutput("Output", AudioChannelSet::stereo(), true)),
       // ID de estado mantido como "MiniMoogState" (nome interno antigo)
       // para nao quebrar presets/estado salvos antes da renomeacao p/ Mr. M.
-      apvts(*this, nullptr, "MiniMoogState", createLayout()) {}
+      apvts(*this, nullptr, "MiniMoogState", createLayout()),
+      uiPitchBend(wheels.pitchBend),
+      uiModWheel(wheels.modWheel) {}
 
 float MrMProcessor::getFloat(const char* id) const {
     return apvts.getRawParameterValue(id)->load();
@@ -198,8 +202,14 @@ void MrMProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midi) {
     ScopedNoDenormals noDenormals;
     keyboardState.processNextMidiBuffer(midi, 0, buffer.getNumSamples(), true);
     engine.setParams(readParams());
-    engine.setPitchBend(uiPitchBend.load() * 7.0);  // +-7 semitons, como o original
-    engine.setModWheel(uiModWheel.load());
+    // Rodas: estado unico last-writer-wins (interface e MIDI escrevem no
+    // mesmo atomic). Aqui so lemos e aplicamos ao motor; como nao ha um
+    // segundo estado "da interface", nada sobrescreve o controlador.
+    auto applyWheels = [this] {
+        engine.setPitchBend(wheels.pitchBend.load() * 7.0);  // +-7 st, original
+        engine.setModWheel(wheels.modWheel.load());
+    };
+    applyWheels();
 
     const int numSamples = buffer.getNumSamples();
     if ((int)monoBuffer.size() < numSamples) monoBuffer.assign((size_t)numSamples, 0.0f);
@@ -233,12 +243,27 @@ void MrMProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midi) {
             engine.noteOn(msg.getNoteNumber(), msg.getFloatVelocity());
         else if (msg.isNoteOff())
             engine.noteOff(msg.getNoteNumber());
-        else if (msg.isPitchWheel())
-            engine.setPitchBend((msg.getPitchWheelValue() - 8192) / 8192.0 * 7.0);
-        else if (msg.isController() && msg.getControllerNumber() == 1)
-            engine.setModWheel(msg.getControllerValue() / 127.0);
-        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
-            engine.allNotesOff();
+        else if (msg.isPitchWheel()) {
+            wheels.setPitchFromMidi(msg.getPitchWheelValue());
+            applyWheels();  // vale ja neste bloco, na posicao do evento
+        } else if (msg.isController()) {
+            const int cc = msg.getControllerNumber();
+            const int value = msg.getControllerValue();
+            if (cc == 1) {           // mod wheel do controlador
+                wheels.setModFromMidi(value);
+                applyWheels();
+            } else if (cc == 64) {   // pedal de sustain
+                engine.setSustainPedal(value >= 64);
+            } else if (cc == 120) {  // all sound off: corte imediato
+                engine.allSoundOff();
+            } else if (cc == 121) {  // reset all controllers
+                wheels.reset();
+                engine.resetControllers();  // bend/mod zero + pedal solto
+                applyWheels();
+            } else if (cc == 123) {  // all notes off (release normal)
+                engine.allNotesOff();
+            }
+        }
     }
     renderUntil(numSamples);
     // O A-440 nao e mais somado aqui: ele vive no motor, no caminho de

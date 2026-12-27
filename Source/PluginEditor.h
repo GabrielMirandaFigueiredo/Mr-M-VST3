@@ -2,9 +2,13 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "PluginProcessor.h"
+#include "Presets.h"
+#include "UpdateChecker.h"
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 class PanelLookAndFeel : public juce::LookAndFeel_V4 {
@@ -15,6 +19,7 @@ public:
                           float rotaryEndAngle, juce::Slider&) override;
     void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour&,
                               bool, bool) override;
+    void drawButtonText(juce::Graphics&, juce::TextButton&, bool, bool) override;
     juce::Font getTextButtonFont(juce::TextButton&, int) override;
     void drawLinearSlider(juce::Graphics&, int x, int y, int width, int height,
                           float sliderPos, float minSliderPos, float maxSliderPos,
@@ -39,8 +44,26 @@ public:
     explicit PanelSwitch(juce::Colour c) : colour(c) {}
     void paintButton(juce::Graphics&, bool, bool) override;
     bool vertical = false;  // OSC.3 CONTROL, WHITE/PINK e POWER
+    // WHITE/PINK (v0.7.1): a metade saliente tem que apontar p/ o nome
+    // serigrafado certo (WHITE em cima, PINK embaixo). Com a convencao
+    // padrao (ligado = metade de cima saliente), noisePink=true levantava
+    // a metade junto ao WHITE -- invertido so neste switch.
+    bool invertRaised = false;
 private:
     juce::Colour colour;
+};
+
+// Superficie logica fixa (canvas 1280x796 = barra de presets 36 +
+// painel 1280x760). O editor escala esta superficie inteira com
+// AffineTransform: desenho vetorial/texto nitidos em qualquer tamanho
+// e hit-testing correto (o JUCE aplica a transformacao inversa aos
+// eventos). paint() e delegado ao editor (barra / painel).
+class LogicalSurface : public juce::Component {
+public:
+    std::function<void(juce::Graphics&)> onPaint;
+    void paint(juce::Graphics& g) override {
+        if (onPaint) onPaint(g);
+    }
 };
 
 class MrMEditor : public juce::AudioProcessorEditor,
@@ -51,6 +74,23 @@ public:
     ~MrMEditor() override;
     void paint(juce::Graphics&) override;
     void resized() override;
+
+    // Geometria logica e faixa de escala da janela. v0.7.1 (visual
+    // novo, mockup aprovado pelo Gabriel): barra 36 + cena 824 com o
+    // gabinete em perspectiva simulada (moldura trapezoidal, espessura,
+    // luz quente) ao redor do painel logico 1280x760, que entra
+    // escalado a 0,947 e deslocado -- controles e hitboxes retangulares
+    // continuam alinhados ao desenho (sem warp de perspectiva, que
+    // borraria a serigrafia e exigiria remapear cada evento).
+    static constexpr int kLogicalWidth = 1280;
+    static constexpr int kBarHeight = 36;
+    static constexpr int kPanelHeight = 760;
+    static constexpr int kLogicalHeight = 860;  // barra + cena
+    static constexpr int kPanelX = 34;
+    static constexpr int kPanelY = 64;
+    static constexpr double kPanelScale = 1212.0 / 1280.0;
+    static constexpr double kMinScale = 0.65;
+    static constexpr double kMaxScale = 1.6;
 
 private:
     struct Knob {
@@ -73,12 +113,46 @@ private:
     void placeKnob(Knob&, int cx, int cy, int diameter);
     void placeSwitch(Switch&, int cx, int cy, bool vertical = false,
                      int w = 52, int h = 22);
+    void layoutPanel();   // posicoes logicas 1280x760 (inalteradas)
+    void layoutBar();     // posicoes logicas da barra de presets
+    void paintScene(juce::Graphics&);  // barra + fundo + gabinete
+    void paintLightOverlay(juce::Graphics&);
+    void paintPanel(juce::Graphics&);
     void timerCallback() override;
     void refreshSegmented();
     void parameterChanged(const juce::String& id, float newValue) override;
+    void handlePendingParameterChanges();
+
+    // --- presets ---
+    void refreshPresetLists();        // fabrica (embutido) + usuario (pasta)
+    std::vector<mrm::presets::Preset> allPresets() const;
+    int currentPresetIndex(const std::vector<mrm::presets::Preset>& all) const;
+    void loadPreset(const mrm::presets::Preset& preset);
+    void stepPreset(int direction);
+    void showPresetMenu();
+    void savePresetDialog();
+    void deletePresetDialog();
+    void exportPreset();
+    void importPreset();
+    void updatePresetBar();           // nome (+*), botoes habilitados
+    void refreshModifiedState();      // compara com a linha de base
+    void restorePresetIdentity();     // nome salvo no estado da DAW
+
+    // --- check for updates (so no clique; sem background) ---
+    void checkForUpdates();
+    void showUpdateDialog(const mrm::update::Release& release);
+    void downloadAndLaunchInstaller(const mrm::update::Asset& asset,
+                                    const juce::String& tag);
+    void showInfoDialog(const juce::String& title, const juce::String& message);
 
     MrMProcessor& processor;
     PanelLookAndFeel lookAndFeel;
+    // canvas (barra+painel logicos, escalado) > panel (1280x760).
+    // Declarados antes dos controles: os controles sao filhos do panel
+    // e se desanexam sozinhos na destruicao.
+    LogicalSurface canvas;
+    LogicalSurface panel;
+    LogicalSurface lightOverlay;  // luz quente/vinheta, sem mouse
     std::vector<std::unique_ptr<Knob>> knobs;
     std::vector<std::unique_ptr<Switch>> switches;
     std::map<juce::String, Knob*> knobById;
@@ -92,6 +166,32 @@ private:
     juce::Slider pitchWheel, modWheel;
     juce::Label pitchLabel, modLabel;
     DetailedKeyboard keyboard;
+
+    // Barra de presets / updates.
+    juce::TextButton prevPresetButton, nextPresetButton, presetNameButton;
+    juce::TextButton savePresetButton, deletePresetButton;
+    juce::TextButton exportPresetButton, importPresetButton;
+    juce::TextButton updateButton;
+
+    std::vector<mrm::presets::Preset> factoryPresetList;
+    std::vector<mrm::presets::Preset> userPresetList;
+    juce::String currentPresetName{"Init"};
+    juce::String currentPresetCategory;
+    bool currentPresetIsUser = false;
+    bool currentPresetModified = false;
+    std::map<std::string, float> presetBaseline;  // normalizados esperados
+
+    // Coalescencia de parameterChanged (pode vir de outra thread):
+    // bits 1=mode, 2=power, 4=qualquer (modificado). Um unico callAsync
+    // pendente por vez -- nada de repaint da janela inteira por parametro.
+    std::atomic<int> pendingParamFlags{0};
+    std::atomic<bool> paramCallbackQueued{false};
+    // Timer: so repinta a lente OVERLOAD quando o estado muda.
+    bool lastOverloadLit = false;
+    int lastOverloadGlowBucket = -1;
+
+    std::unique_ptr<juce::FileChooser> fileChooser;
+    std::atomic<bool> updateBusy{false};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MrMEditor)
 };

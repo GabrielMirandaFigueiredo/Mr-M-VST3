@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -36,19 +37,34 @@ constexpr double kOsc3FreeBaseHz = 43.65;
 // External input: ganho do caminho (pre-amplificador de ganho alto no
 // original; service manual 2.2.8: volume -> amplificador de ganho 200 ->
 // switch do mixer, com o driver da lampada OVERLOAD tomado dessa saida).
-// Em unidades do mixer, extLevel (0..1) * kExtGain * fonte; 1 oscilador em
-// 10/10 vale ~1,0 no mixer, entao fonte externa em nivel de linha (~0,7 de
-// pico) com volume em 5/10 entra comparavel a um oscilador.
-constexpr double kExtGain = 1.5;
-// Limiar da lampada OVERLOAD, nas mesmas unidades do caminho externo
-// (depois do volume, antes do switch, como no original: a lampada responde
-// mesmo com o switch do mixer desligado). Service manual 2.2.9: acende a
+// O pre-amplificador satura: drive linear extLevel (0..1) * kExtGain *
+// fonte, depois teto suave kExtCeil * tanh(drive/kExtCeil) em unidades do
+// mixer (1 oscilador em 10/10 vale ~1,0). Calibracao medida (nota 45,
+// patch de fabrica, RMS 1-5 s): com kExtGain=1,5 linear o feedback era
+// modesto demais (RMS 0,152 -> 0,180 em 5/10 -> 0,223 em 10/10, pico
+// quase parado) e o sinal externo limpo demais (senoide 0,7 de pico em
+// 10/10: RMS 0,20, THD 0,4%). Com 4,0 + teto 1,7: feedback RMS 0,203 /
+// 0,257 / 0,321 / 0,405 em 3/5/7/10 (obvio ja no meio do curso, grito
+// controlado no topo, pico <= 0,99 pelo teto de saida; auto-sustenta sem
+// oscilador so de ~7/10 para cima com filtro aberto) e a senoide
+// externa satura como um pre-amplificador de verdade (THD ~1,8% em 3/10,
+// ~4,5% em 5/10, ~13% em 10/10). O caminho e acoplado em AC (high-pass
+// ~12 Hz, como os capacitores do original): sem isso, ganho alto no laco
+// de feedback travava em DC (saida saturada constante, som sumindo apos
+// o DC blocker) em vez de saturar musicalmente.
+constexpr double kExtGain = 4.0;
+constexpr double kExtCeil = 1.7;
+// Limiar da lampada OVERLOAD, nas mesmas unidades do drive linear
+// (depois do volume, antes do switch e da saturacao, como no original:
+// a lampada responde mesmo com o switch do mixer desligado e indica o
+// pre-amplificador entrando em clipping). Service manual 2.2.9: acende a
 // ~1,2 V na saida do amplificador e fica acesa por um tempo (envelope com
-// release). Aqui: envelope de |extLevel*kExtGain*fonte| >= 0,30 acende;
-// ex.: fonte externa de 0,7 de pico acende a partir de ~2,9/10 no volume,
-// feedback com saida de 0,45 de pico a partir de ~4,4/10 (subir o volume
-// ate a lampada piscar nos picos, como manda o manual do proprietario).
-constexpr double kOverloadThreshold = 0.30;
+// release). Aqui: envelope de |extLevel*kExtGain*fonte| >= 0,80 acende;
+// ex.: fonte externa de 0,7 de pico acende a partir de ~2,9/10 no volume
+// (onde o THD comeca, ~1,8%), feedback no patch de fabrica pisca entre
+// 3/10 e 5/10 (subir o volume ate a lampada piscar nos picos, como manda
+// o manual do proprietario).
+constexpr double kOverloadThreshold = 0.80;
 // Tom de referencia A-440: nao e soma fixa pos-motor; entra no caminho de
 // saida principal, sujeito a POWER, MAIN OUTPUT e ao VOLUME principal
 // (como no original). NAO depende do VOLUME do PHONES (ver abaixo).
@@ -112,7 +128,14 @@ struct Params {
     // de feedback (saida, depois do volume principal, de volta a entrada),
     // como o jack normalizado da re-edicao.
     double extLevel = 0.0;          // 0..1 (volume do external input)
-    bool extOn = false;             // switch do mixer (lampada ignora)
+    // Switch do mixer nasce LIGADO com o volume em 0: o som inicial nao
+    // muda (drive zero), mas girar o EXTERNAL INPUT VOLUME funciona de
+    // cara, sem o passo invisivel de ligar o switch antes (com o switch
+    // desligado o knob nao faz nada no audio, so mexe na lampada -- era
+    // metade do relato "nao esta funcionando como deveria"). Quem quiser
+    // o comportamento classico desliga o switch; presets/estado salvos
+    // carregam o valor proprio e nao sao afetados.
+    bool extOn = true;              // switch do mixer (lampada ignora)
 
     EnvelopeParams filterEnv{0.003, 0.12, 0.25, 0.12};
     EnvelopeParams ampEnv{0.003, 0.10, 0.85, 0.10};
@@ -160,6 +183,33 @@ inline double outputGain(const Params& p) {
     return clampd(p.volume, 0.0, 1.0);
 }
 
+// ------------------------------------------------------- rodas pitch/mod
+// Estado UNICO das rodas, last-writer-wins: a interface (mouse) e o MIDI
+// (pitch wheel / CC1 do controlador) escrevem nos MESMOS atomics, e o
+// processBlock apenas le o estado e o aplica ao motor. Ate a v0.7 havia
+// dois estados (atomics da interface reaplicados no inicio de todo bloco
+// por cima do valor vindo do MIDI), entao pitch bend e CC1 do controlador
+// sobreviviam no maximo um bloco de audio. Quem escrever por ultimo manda;
+// o editor deve refletir o estado na posicao das rodas (timer), sem
+// escrever de volta, para a roda da tela acompanhar o controlador.
+struct WheelState {
+    std::atomic<float> pitchBend{0.0f};  // -1..1 (motor: x7 semitons)
+    std::atomic<float> modWheel{0.0f};   // 0..1
+
+    void setPitchFromUi(float v) { pitchBend.store((float)clampd(v, -1.0, 1.0)); }
+    void setModFromUi(float v) { modWheel.store((float)clampd(v, 0.0, 1.0)); }
+    void setPitchFromMidi(int value14) {
+        pitchBend.store((float)clampd((value14 - 8192) / 8192.0, -1.0, 1.0));
+    }
+    void setModFromMidi(int ccValue) {
+        modWheel.store((float)clampd(ccValue / 127.0, 0.0, 1.0));
+    }
+    void reset() {  // CC121
+        pitchBend.store(0.0f);
+        modWheel.store(0.0f);
+    }
+};
+
 // ---------------------------------------------------------------- envelope
 // Contour ADS do original: circuito RC. O attack carrega em direcao a ~1,86x
 // o pico e comuta para decay ao atingir o pico (curva "apressada" no inicio);
@@ -169,12 +219,21 @@ class Envelope {
 public:
     void prepare(double sampleRate) { sr = sampleRate; }
     void setParams(const EnvelopeParams& p) { params = p; }
-    void noteOn() { stage = Stage::Attack; }
+    void noteOn() {
+        stage = Stage::Attack;
+        sustainSm = params.sustain;  // sem zipper herdado da nota anterior
+    }
     void noteOff() { if (stage != Stage::Idle) stage = Stage::Release; }
+    void kill() { stage = Stage::Idle; level = 0.0; }  // CC120: corte imediato
     bool isActive() const { return stage != Stage::Idle; }
     double value() const { return level; }
 
     double process() {
+        // Alvo de sustain suavizado (tau ~8 ms): girar/automatizar o knob
+        // de sustain nao vira degrau instantaneo (zipper). Attack/decay/
+        // release nao mudam: o decay mira o alvo suavizado, que em regime
+        // e o proprio knob.
+        sustainSm += (params.sustain - sustainSm) * coeff(0.008);
         switch (stage) {
             case Stage::Idle: level = 0.0; break;
             case Stage::Attack: {
@@ -183,11 +242,14 @@ public:
                 break;
             }
             case Stage::Decay: {
-                level += (params.sustain - level) * coeff(params.decay);
-                if (std::abs(level - params.sustain) < 0.0005) { level = params.sustain; stage = Stage::Sustain; }
+                level += (sustainSm - level) * coeff(params.decay);
+                if (std::abs(level - sustainSm) < 0.0005
+                    && std::abs(sustainSm - params.sustain) < 0.0005) {
+                    level = sustainSm; stage = Stage::Sustain;
+                }
                 break;
             }
-            case Stage::Sustain: level = params.sustain; break;
+            case Stage::Sustain: level = sustainSm; break;
             case Stage::Release: {
                 level += (0.0 - level) * coeff(params.release);
                 if (level < 0.0004) { level = 0.0; stage = Stage::Idle; }
@@ -206,6 +268,7 @@ private:
     EnvelopeParams params;
     Stage stage = Stage::Idle;
     double level = 0.0;
+    double sustainSm = 0.0;  // alvo de sustain suavizado (anti-zipper)
     double sr = 48000.0;
 };
 
@@ -327,6 +390,8 @@ struct Voice {
     Envelope filterEnv, ampEnv;
     int note = -1;
     bool gate = false;
+    bool keyDown = false;  // tecla fisicamente segurada (pedal CC64: gate
+                           // continua true com keyDown false ate o pedal subir)
     double velocity = 0.9;
     double currentFreq = 0.0, targetFreq = 0.0;
     double detuneCents = 0.0;       // offset do unison
@@ -357,6 +422,27 @@ public:
             v.filterEnv.prepare(sr);
             v.ampEnv.prepare(sr);
         }
+        // DC blocker com fc constante (~12 Hz) em qualquer sample rate.
+        // Ate a v0.7 o polo era fixo (0,995/amostra): fc subia com o SR e
+        // cortava os graves em 96/192 kHz (-2,4/-6,7 dB medidos em 65 Hz).
+        dcPole = std::exp(-2.0 * kPi * 12.0 / sr);
+        // Acoplamento AC do external input: mesmo fc (~12 Hz), qualquer SR.
+        extHpCoeff = std::exp(-2.0 * kPi * 12.0 / sr);
+        // Suavizacao das rodas (tau ~4 ms): degrau de CC1 (7 bits) e a
+        // volta seca da pitch wheel viram rampa curta, sem lag perceptivel.
+        wheelCoeff = 1.0 - std::exp(-1.0 / (0.004 * sr));
+        // Compensacao de nivel do noise por sample rate (referencia 48 kHz).
+        // O ruido nasce na taxa oversampled e o decimador corta em ~20 kHz:
+        // sem compensacao, o branco perde -3,4/-7,1 dB em 96/192 kHz
+        // (medido, renders de 8 s; um pouco mais que os -3,0/-6,0 dB do
+        // modelo 1/osSr, por causa da transicao do FIR de 63 taps). O rosa
+        // (Kellet) concentra energia embaixo e perde bem menos. Expoentes
+        // empiricos que igualam os tres SRs dentro de ~0,4 dB no nivel
+        // maximo (o do branco e maior que 0,5 porque compensar sobe o
+        // pico pre-ladder e a saturacao da entrada come parte do ganho):
+        double srRatio = sr / 48000.0;
+        noiseWhiteComp = std::pow(srRatio, 0.68);
+        noisePinkComp = std::pow(srRatio, 0.062);
         buildDecimator();
         reset();
     }
@@ -365,7 +451,7 @@ public:
         for (int i = 0; i < kMaxVoices; ++i) {
             Voice& v = voices[(size_t)i];
             v.ladder.reset();
-            v.note = -1; v.gate = false;
+            v.note = -1; v.gate = false; v.keyDown = false;
             v.currentFreq = v.targetFreq = 0.0;
             v.smoothedLogCutoff = -1.0; v.smoothedRes = 0.0;
             v.prevMod = 0.0;
@@ -381,6 +467,9 @@ public:
             }
         }
         notes.clear();
+        sustainPedal = false;
+        pitchBendSemis = pitchBendTargetSemis;  // sem glide herdado
+        modWheel = modWheelTarget;
         havePlayed = false;
         lastFreq = 0.0;
         dcX = dcY = 0.0;
@@ -390,23 +479,55 @@ public:
         extActivity = 0.0;
         overloadEnv = 0.0;
         currentExtDrive = 0.0;
+        extHpX = extHpY = 0.0;
         extVoiceIndex = -1;
         std::fill(firState.begin(), firState.end(), 0.0);
         firPos = 0;
     }
 
     void setParams(const Params& p) {
-        if (p.mode != params.mode) {   // trocar de modo silencia tudo
-            params = p;
-            allNotesOff();
-            notes.clear();
-            return;
+        if (p.mode == params.mode) { params = p; return; }
+        // Troca de modo preservando as notas seguradas (inclusive as
+        // sustentadas so pelo pedal): captura, silencia as vozes do modo
+        // antigo e re-dispara as mesmas notas no modo novo. Ate a v0.7 a
+        // troca chamava allNotesOff e calava tudo com a tecla segurada.
+        // O envelope redispara a partir do nivel atual (sem buraco).
+        struct Held { int note; double velocity; bool keyDown; };
+        std::vector<Held> held;
+        if (params.mode == 1) {
+            for (auto& v : voices)
+                if (v.gate && v.note >= 0)
+                    held.push_back({v.note, v.velocity, v.keyDown});
+        } else {
+            for (auto& n : notes) held.push_back({n.note, n.velocity, n.keyDown});
+        }
+        notes.clear();
+        for (auto& v : voices) {
+            v.gate = false; v.keyDown = false;
+            v.filterEnv.noteOff(); v.ampEnv.noteOff();
         }
         params = p;
+        for (auto& h : held) {
+            noteOn(h.note, h.velocity);
+            if (!h.keyDown) markPedalHeld(h.note);  // pedal continua mandando
+        }
+        // Vozes fora do novo modo nao deixam cauda (ex.: acorde poly -> mono
+        // soa so a nota mais grave; unison -> poly, uma voz so).
+        int keep = (params.mode == 2) ? kUnisonVoices : 1;
+        for (int i = 0; i < kMaxVoices; ++i) {
+            Voice& v = voices[(size_t)i];
+            bool kept = (params.mode == 1) ? v.gate : (i < keep);
+            if (!kept) { v.filterEnv.kill(); v.ampEnv.kill(); v.gate = false; }
+        }
     }
     const Params& getParams() const { return params; }
-    void setPitchBend(double semis) { pitchBendSemis = semis; }  // original: +-7 st
-    void setModWheel(double v) { modWheel = clampd(v, 0.0, 1.0); }
+    // Alvos das rodas; o valor aplicado e suavizado por amostra (tau
+    // ~4 ms) em processSample. Original: +-7 semitons.
+    void setPitchBend(double semis) { pitchBendTargetSemis = clampd(semis, -7.0, 7.0); }
+    void setModWheel(double v) { modWheelTarget = clampd(v, 0.0, 1.0); }
+    double currentPitchBendSemis() const { return pitchBendSemis; }
+    double currentModWheel() const { return modWheel; }
+    bool sustainPedalDown() const { return sustainPedal; }
 
     int activeVoiceCount() const {
         int n = 0;
@@ -418,31 +539,33 @@ public:
         if (params.mode == 1) {  // Poly
             Voice& v = allocateVoice(note);
             startVoice(v, note, velocity, 0.0, true);
+            v.keyDown = true;
             return;
         }
-        // Mono / Unison: prioridade da nota mais grave (original).
-        int prevSounding = notes.empty() ? -1 : *std::min_element(notes.begin(), notes.end());
-        if (std::find(notes.begin(), notes.end(), note) == notes.end())
-            notes.push_back(note);
-        int sounding = *std::min_element(notes.begin(), notes.end());
+        // Mono / Unison: prioridade da nota mais grave (original). A pilha
+        // guarda velocity e estado fisico da tecla de cada nota (o pedal
+        // pode manter na pilha notas ja soltas).
+        int prevSounding = soundingNote();
+        auto it = std::find_if(notes.begin(), notes.end(),
+                               [&](const NoteState& n) { return n.note == note; });
+        if (it == notes.end()) notes.push_back({note, velocity, true});
+        else { it->velocity = velocity; it->keyDown = true; }
+        int sounding = soundingNote();
         int count = (params.mode == 2) ? kUnisonVoices : 1;
         if (prevSounding < 0) {
-            // Single trigger: envelopes so disparam com todas as teclas soltas
-            // (legato=false e extra de automacao: redispara em nota nova).
-            for (int i = 0; i < count; ++i) {
-                double spread = (count > 1)
-                    ? params.unisonDetuneCents * (2.0 * i / (count - 1) - 1.0)
-                    : 0.0;
-                startVoice(voices[(size_t)i], sounding, velocity, spread, true);
-            }
+            // Single trigger: envelopes so disparam com todas as teclas
+            // soltas (legato=false e extra de automacao: redispara em
+            // nota nova).
+            startMonoVoices(sounding, velocityOf(sounding), count, true);
         } else if (sounding != prevSounding) {
-            for (int i = 0; i < count; ++i) {
-                double spread = (count > 1)
-                    ? params.unisonDetuneCents * (2.0 * i / (count - 1) - 1.0)
-                    : 0.0;
-                startVoice(voices[(size_t)i], sounding, velocity, spread,
-                           !params.legato);
-            }
+            // Legato: pitch muda sem redisparar, mas a velocity nova vale
+            // (ate a v0.7 ela era ignorada sem retrigger).
+            startMonoVoices(sounding, velocityOf(sounding), count, !params.legato);
+        } else if (note == sounding) {
+            // Re-ataque da nota que ja soa (ex.: segurada so pelo pedal):
+            // atualiza a velocity sem redisparar o envelope.
+            for (int i = 0; i < count; ++i)
+                voices[(size_t)i].velocity = clampd(velocity, 0.0, 1.0);
         }
         // Nota mais aguda que a que soa: ignorada (so entra na pilha).
     }
@@ -451,38 +574,72 @@ public:
         if (params.mode == 1) {
             for (auto& v : voices)
                 if (v.note == note && v.gate) {
-                    v.gate = false;
-                    v.filterEnv.noteOff();
-                    v.ampEnv.noteOff();
+                    v.keyDown = false;
+                    if (!sustainPedal) releaseVoice(v);
                 }
             return;
         }
-        int prevSounding = notes.empty() ? -1 : *std::min_element(notes.begin(), notes.end());
-        notes.erase(std::remove(notes.begin(), notes.end(), note), notes.end());
-        int count = (params.mode == 2) ? kUnisonVoices : 1;
-        if (!notes.empty()) {
-            int sounding = *std::min_element(notes.begin(), notes.end());
-            if (sounding != prevSounding)
-                for (int i = 0; i < count; ++i) {
-                    voices[(size_t)i].note = sounding;
-                    voices[(size_t)i].targetFreq = midiToFreq(sounding);
-                }
-        } else {
-            for (int i = 0; i < count; ++i) {
-                voices[(size_t)i].gate = false;
-                voices[(size_t)i].filterEnv.noteOff();
-                voices[(size_t)i].ampEnv.noteOff();
-            }
-        }
+        auto it = std::find_if(notes.begin(), notes.end(),
+                               [&](const NoteState& n) { return n.note == note; });
+        if (it == notes.end()) return;
+        if (sustainPedal) { it->keyDown = false; return; }  // pedal segura
+        int prevSounding = soundingNote();
+        notes.erase(it);
+        afterStackShrink(prevSounding);
     }
 
+    // CC64: pedal de sustain. Segura os noteOffs (pilha do mono/unison e
+    // vozes do poly) ate subir; ao subir, solta tudo que nao esta mais
+    // com a tecla segurada.
+    void setSustainPedal(bool down) {
+        if (down == sustainPedal) return;
+        sustainPedal = down;
+        if (down) return;
+        if (params.mode == 1) {
+            for (auto& v : voices)
+                if (v.gate && !v.keyDown) releaseVoice(v);
+            return;
+        }
+        int prevSounding = soundingNote();
+        notes.erase(std::remove_if(notes.begin(), notes.end(),
+                                   [](const NoteState& n) { return !n.keyDown; }),
+                    notes.end());
+        afterStackShrink(prevSounding);
+    }
+
+    // CC123: solta todas as notas (release normal), mesmo com o pedal
+    // apertado; o estado fisico do pedal nao muda, entao notas novas com
+    // o pedal ainda apertado continuam sendo sustentadas por ele.
     void allNotesOff() {
         notes.clear();
         for (auto& v : voices) {
-            v.gate = false;
-            v.filterEnv.noteOff();
-            v.ampEnv.noteOff();
+            v.keyDown = false;
+            if (v.gate) releaseVoice(v);
         }
+    }
+
+    // CC120: corte imediato, sem cauda de release: gates e envelopes
+    // zerados, ladder/feedback/DC/decimador limpos.
+    void allSoundOff() {
+        notes.clear();
+        for (auto& v : voices) {
+            v.gate = false; v.keyDown = false;
+            v.filterEnv.kill(); v.ampEnv.kill();
+            v.ladder.reset();
+        }
+        feedbackSample = 0.0;
+        currentExtDrive = 0.0;
+        extHpX = extHpY = 0.0;
+        dcX = dcY = 0.0;
+        std::fill(firState.begin(), firState.end(), 0.0);
+    }
+
+    // CC121: bend/mod de volta ao centro/zero (a suavizacao faz a rampa)
+    // e pedal solto, liberando o que ele segurava.
+    void resetControllers() {
+        pitchBendTargetSemis = 0.0;
+        modWheelTarget = 0.0;
+        setSustainPedal(false);
     }
 
     bool isActive() const { return activeVoiceCount() > 0; }
@@ -503,6 +660,15 @@ public:
     double overloadLevel() const { return overloadEnv / kOverloadThreshold; }
 
     double processSample(double extInSample = 0.0) {
+        // Entrada externa nao-finita (NaN/Inf de outro plugin/host) vira
+        // silencio: sem isso ela envenenava o envelope da lampada OVERLOAD
+        // (e o feedback) para sempre.
+        if (!std::isfinite(extInSample)) extInSample = 0.0;
+        // Rodas suavizadas em direcao ao alvo (tau ~4 ms): o degrau de
+        // 7 bits do CC1 e o retorno seco da pitch wheel nao clicam, e a
+        // volta da mola vira rampa curta.
+        pitchBendSemis += (pitchBendTargetSemis - pitchBendSemis) * wheelCoeff;
+        modWheel += (modWheelTarget - modWheel) * wheelCoeff;
         // Taper da mod wheel: potenciometro exponencial (audio) ligado ao
         // contrario, curto-circuitando a modulacao (Synthfool/Kevin
         // Lightner); o quadrado aproxima esse taper e da curso util de
@@ -555,16 +721,29 @@ public:
         if (extActivityTarget > extActivity) extActivity = extActivityTarget;
         else extActivity += (extActivityTarget - extActivity)
                           * (1.0 - std::exp(-1.0 / (0.100 * sr)));
-        double extSource = extActivity * extInSample
-                         + (1.0 - extActivity) * feedbackSample;
-        double extDrive = params.extLevel * kExtGain * extSource;
-        // Lampada OVERLOAD: envelope do drive depois do volume, antes do
-        // switch (responde com o switch desligado, como no original);
-        // release ~150 ms ("held for a suitable period").
-        double driveAbs = std::abs(extDrive);
+        double extRaw = extActivity * extInSample
+                      + (1.0 - extActivity) * feedbackSample;
+        // Acoplamento AC (~12 Hz): bloqueia DC da fonte externa e impede
+        // o laco de feedback de travar em DC saturado com ganho alto
+        // (sem ele, subir o ganho so fazia o som sumir no DC blocker).
+        double extSource = extHpCoeff * (extHpY + extRaw - extHpX);
+        extHpX = extRaw;
+        extHpY = extSource;
+        if (!std::isfinite(extSource)) { extSource = 0.0; extHpX = extHpY = 0.0; }
+        // Pre-amplificador: ganho alto com saturacao suave (teto tanh).
+        // O drive linear alimenta a lampada; o saturado entra no mixer.
+        double extLin = clampd(params.extLevel, 0.0, 1.0) * kExtGain * extSource;
+        double extDrive = kExtCeil * std::tanh(extLin / kExtCeil);
+        // Lampada OVERLOAD: envelope do drive linear depois do volume,
+        // antes do switch e da saturacao (responde com o switch
+        // desligado, como no original); release ~150 ms ("held for a
+        // suitable period").
+        double driveAbs = std::abs(extLin);
         if (driveAbs > overloadEnv) overloadEnv = driveAbs;
         else overloadEnv += (driveAbs - overloadEnv)
                           * (1.0 - std::exp(-1.0 / (0.150 * sr)));
+        if (!std::isfinite(overloadEnv)) overloadEnv = 0.0;
+        if (!std::isfinite(extActivity)) extActivity = 0.0;
         currentExtDrive = params.extOn ? extDrive : 0.0;
         extVoiceIndex = -1;
         for (int i = 0; i < kMaxVoices; ++i)
@@ -603,12 +782,78 @@ public:
         if (std::abs(y) > 0.9) y = std::tanh(y / 0.9) * 0.9;
         feedbackSample = y;  // tomada depois do volume (truque do feedback)
 
-        double dc = y - dcX + 0.995 * dcY;
+        // DC blocker com fc constante (~12 Hz; polo calculado no prepare).
+        double dc = y - dcX + dcPole * dcY;
         dcX = y; dcY = dc;
-        return clampd(dc, -1.2, 1.2);
+        // Teto final suave DEPOIS do DC blocker: o diferenciador dele
+        // podia passar de 1,0 (1,118 medido com feedback maximo) mesmo
+        // com o teto de 0,9 antes. Identidade ate 0,9 (carater intacto),
+        // assintota em 0,99.
+        double out = dc;
+        double mag = std::abs(out);
+        if (mag > 0.9)
+            out = std::copysign(0.9 + 0.09 * std::tanh((mag - 0.9) / 0.09), out);
+        if (!std::isfinite(out)) out = 0.0;
+        return out;
     }
 
 private:
+    // Nota na pilha do mono/unison: velocity propria (fallback e legato
+    // usam a dela) e tecla fisicamente segurada ou so pelo pedal.
+    struct NoteState { int note; double velocity; bool keyDown; };
+
+    int soundingNote() const {  // mais grave da pilha, -1 se vazia
+        int best = -1;
+        for (auto& n : notes) if (best < 0 || n.note < best) best = n.note;
+        return best;
+    }
+    double velocityOf(int note) const {
+        for (auto& n : notes) if (n.note == note) return n.velocity;
+        return 0.9;
+    }
+    void startMonoVoices(int sounding, double velocity, int count, bool retrigger) {
+        for (int i = 0; i < count; ++i) {
+            double spread = (count > 1)
+                ? params.unisonDetuneCents * (2.0 * i / (count - 1) - 1.0)
+                : 0.0;
+            startVoice(voices[(size_t)i], sounding, velocity, spread, retrigger);
+            voices[(size_t)i].keyDown = true;
+        }
+    }
+    // Depois de tirar notas da pilha (noteOff ou pedal subindo): se a
+    // pilha esvaziou, release; se a nota que soa mudou, a proxima assume
+    // (com a velocity dela) sem redisparar.
+    void afterStackShrink(int prevSounding) {
+        int count = (params.mode == 2) ? kUnisonVoices : 1;
+        if (notes.empty()) {
+            for (int i = 0; i < count; ++i) releaseVoice(voices[(size_t)i]);
+            return;
+        }
+        int sounding = soundingNote();
+        if (sounding != prevSounding)
+            for (int i = 0; i < count; ++i) {
+                voices[(size_t)i].note = sounding;
+                voices[(size_t)i].targetFreq = midiToFreq(sounding);
+                voices[(size_t)i].velocity = clampd(velocityOf(sounding), 0.0, 1.0);
+            }
+    }
+    void releaseVoice(Voice& v) {
+        v.gate = false;
+        v.filterEnv.noteOff();
+        v.ampEnv.noteOff();
+    }
+    void markPedalHeld(int note) {  // nota re-disparada so pelo pedal
+        if (params.mode == 1) {
+            for (auto& v : voices)
+                if (v.gate && v.note == note) v.keyDown = false;
+        } else {
+            for (auto& n : notes)
+                if (n.note == note) n.keyDown = false;
+            int count = (params.mode == 2) ? kUnisonVoices : 1;
+            for (int i = 0; i < count; ++i) voices[(size_t)i].keyDown = false;
+        }
+    }
+
     Voice& allocateVoice(int note) {
         for (auto& v : voices) if (v.note == note && v.gate) return v;
         for (auto& v : voices) if (!v.isActive()) return v;
@@ -629,8 +874,8 @@ private:
             havePlayed = true;
         }
         lastFreq = v.targetFreq;
+        v.velocity = clampd(velocity, 0.0, 1.0);  // vale tambem em legato
         if (retrigger) {
-            v.velocity = clampd(velocity, 0.0, 1.0);
             // Sem reset de fase: osciladores free-running, como no original.
             v.filterEnv.setParams(params.filterEnv);
             v.ampEnv.setParams(params.ampEnv);
@@ -739,16 +984,27 @@ private:
     }
 
     double noiseSample(Voice& v) {
+        // Ganho da fonte de ruido no mixer. Ate a v0.7 o noise em 10/10
+        // media RMS ~0,031 (branco, filtro aberto, volume 0,8) contra
+        // ~0,26 de um oscilador -- e ~0,011 no cutoff de fabrica (900 Hz):
+        // inaudivel nas condicoes provaveis de teste, com o switch e o
+        // volume do noise vindo desligados/zerados de fabrica (fiel ao
+        // original, mantido). O nivel absoluto noise vs. osciladores nao
+        // tem medicao em fonte primaria (docs/referencias-sonoras.md), e
+        // no original o noise em 10/10 e uma fonte plena do mixer,
+        // comparavel a um oscilador: +4 dB de calibracao (x1,6) nas duas
+        // cores, sem mexer em defaults nem no noise de modulacao.
+        constexpr double kNoiseGain = 1.6;
         double white = rand01() * 2.0 - 1.0;
-        if (!params.noisePink) return white * 0.7;
-        return pinkSample(v.pink, white);
+        if (!params.noisePink) return white * 0.7 * kNoiseGain * noiseWhiteComp;
+        return pinkSample(v.pink, white) * kNoiseGain * noisePinkComp;
     }
 
     // Noise da modulacao: pink quando WHITE esta selecionado no mixer,
     // red (mais escuro, polo ~106 Hz) quando PINK [F5].
     double modNoiseSample(Voice& v) {
         double white = rand01() * 2.0 - 1.0;
-        double pink = pinkSample(v.modPink, white);
+        double pink = pinkSample(v.modPink, white) * noisePinkComp;
         if (!params.noisePink) return clampd(pink * 1.4, -1.0, 1.0);
         double c = 1.0 - std::exp(-2.0 * kPi * 106.0 / osSr);
         v.modRed += c * (pink - v.modRed);
@@ -791,15 +1047,22 @@ private:
     Params params;
     double sr = 48000.0, osSr = 192000.0;
     std::array<Voice, kMaxVoices> voices;
-    std::vector<int> notes;
+    std::vector<NoteState> notes;  // pilha do mono/unison
+    bool sustainPedal = false;     // CC64
     bool havePlayed = false;
     double lastFreq = 0.0;
     uint64_t ageCounter = 0;
-    double pitchBendSemis = 0.0, modWheel = 0.0;
+    double pitchBendSemis = 0.0, pitchBendTargetSemis = 0.0;
+    double modWheel = 0.0, modWheelTarget = 0.0;
+    double wheelCoeff = 0.005;     // tau ~4 ms a 48 kHz (prepare recalcula)
+    double dcPole = 0.99843;       // fc ~12 Hz a 48 kHz (prepare recalcula)
+    double noiseWhiteComp = 1.0, noisePinkComp = 1.0;
     double feedbackSample = 0.0;
     double extActivity = 0.0;     // 0 = sem cabo (feedback), 1 = sinal externo
     double overloadEnv = 0.0;     // envelope do drive do external input
-    double currentExtDrive = 0.0; // drive deste sample (0 se switch off)
+    double currentExtDrive = 0.0; // drive saturado deste sample (0 se switch off)
+    double extHpCoeff = 0.99843;  // acoplamento AC ~12 Hz (prepare recalcula)
+    double extHpX = 0.0, extHpY = 0.0;  // estado do high-pass do external input
     int extVoiceIndex = -1;       // voz que recebe o external input
     double dcX = 0.0, dcY = 0.0;
     double a440Phase = 0.0, a440Gain = 0.0;  // tom de referencia (saida)
