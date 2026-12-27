@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 env:
-  MRM_VERSION: "0.7.0"
+  MRM_VERSION: "0.7.1"
 
 jobs:
   windows:
