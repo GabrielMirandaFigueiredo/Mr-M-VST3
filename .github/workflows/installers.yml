@@ -1,0 +1,167 @@
+name: Instaladores do Mr. M (Windows, Linux e Mac)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  MRM_VERSION: "0.7.0"
+
+jobs:
+  windows:
+    name: Windows (instalador .exe + zip)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar
+        run: cmake -S . -B build -A x64 -DMRM_BUILD_TOOLS=OFF
+
+      - name: Compilar VST3 e Standalone
+        run: cmake --build build --config Release --target MrM_VST3 MrM_Standalone --parallel
+
+      - name: Preparar pasta de distribuicao
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -Recurse "build/MrM_artefacts/Release/VST3/*.vst3" "dist/"
+          Copy-Item "build/MrM_artefacts/Release/Standalone/*.exe" "dist/"
+          Get-ChildItem -Recurse dist | ForEach-Object { $_.FullName }
+          Compress-Archive -Path "dist/*" -DestinationPath "Mr-M-Windows.zip" -Force
+
+      - name: Instalar o Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Gerar instalador .exe
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          & $iscc "/DSourceDir=$((Resolve-Path dist).Path)" "/DAppVersion=$env:MRM_VERSION" installer\windows\MrM.iss
+          Get-ChildItem installer\windows\*.exe | ForEach-Object { "$($_.Name)  $($_.Length) bytes" }
+
+      - name: Guardar instalador e zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mr-M-Windows-Installer
+          path: |
+            installer/windows/Mr-M-Windows-Installer.exe
+            Mr-M-Windows.zip
+
+  linux:
+    name: Linux (.deb + tar.gz)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependencias do JUCE
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libfreetype6-dev libx11-dev libxext-dev \
+            libxinerama-dev libxrandr-dev libxcursor-dev \
+            libgl1-mesa-dev pkg-config
+
+      - name: Testes do motor
+        run: |
+          g++ -std=c++17 -O2 -ISource tests/engine_test.cpp -o /tmp/engine_test
+          /tmp/engine_test
+
+      - name: Configurar e compilar
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMRM_BUILD_TOOLS=OFF
+          cmake --build build --config Release --target MrM_VST3 MrM_Standalone --parallel
+
+      - name: Preparar pasta de distribuicao
+        run: |
+          mkdir -p dist
+          cp -r build/MrM_artefacts/Release/VST3/*.vst3 dist/
+          cp build/MrM_artefacts/Release/Standalone/"Mr. M" dist/
+          find dist -maxdepth 3 | sort
+
+      - name: Gerar .deb e tar.gz
+        run: |
+          chmod +x installer/linux/build-packages.sh installer/linux/install.sh
+          installer/linux/build-packages.sh dist "$MRM_VERSION" out
+
+      - name: Guardar pacotes Linux
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mr-M-Linux
+          path: |
+            out/Mr-M-Linux.deb
+            out/Mr-M-Linux.tar.gz
+
+  macos:
+    name: macOS (.pkg + .dmg, sem notarizacao)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Testes do motor
+        run: |
+          clang++ -std=c++17 -O2 -ISource tests/engine_test.cpp -o /tmp/engine_test
+          /tmp/engine_test
+
+      - name: Configurar e compilar (universal arm64 + x86_64)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMRM_BUILD_TOOLS=OFF \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          cmake --build build --config Release \
+            --target MrM_VST3 MrM_AU MrM_Standalone --parallel
+
+      - name: Preparar pasta de distribuicao
+        run: |
+          mkdir -p dist
+          cp -R build/MrM_artefacts/Release/VST3/*.vst3 dist/
+          cp -R build/MrM_artefacts/Release/AU/*.component dist/ || true
+          cp -R build/MrM_artefacts/Release/Standalone/*.app dist/
+          find dist -maxdepth 2 | sort
+
+      - name: Gerar .pkg e .dmg
+        run: |
+          chmod +x installer/macos/build-pkg.sh
+          installer/macos/build-pkg.sh dist "$MRM_VERSION" out
+
+      - name: Guardar pacotes macOS
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mr-M-macOS
+          path: |
+            out/Mr-M-macOS.pkg
+            out/Mr-M-macOS.dmg
+
+  release:
+    name: Release com os instaladores (somente em tag v*)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar todos os artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publicar release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Mr. M ${{ github.ref_name }}
+          generate_release_notes: true
+          body: |
+            Instaladores do Mr. M para Windows, Linux e macOS.
+
+            - Windows: `Mr-M-Windows-Installer.exe` (instala o VST3 e o standalone) ou `Mr-M-Windows.zip` portátil.
+            - Linux: `Mr-M-Linux.deb` (Debian/Ubuntu) ou `Mr-M-Linux.tar.gz` portátil com `install.sh`.
+            - macOS: `Mr-M-macOS.pkg` / `Mr-M-macOS.dmg` — **sem assinatura/notarização da Apple**; na primeira abertura use botão direito → Abrir ou libere em Privacidade e Segurança.
+          files: |
+            artifacts/**/*.exe
+            artifacts/**/*.zip
+            artifacts/**/*.deb
+            artifacts/**/*.tar.gz
+            artifacts/**/*.pkg
+            artifacts/**/*.dmg

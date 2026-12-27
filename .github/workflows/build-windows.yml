@@ -1,0 +1,34 @@
+name: Compilar Mr. M (Windows)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar
+        run: cmake -S . -B build -A x64 -DMRM_BUILD_TOOLS=OFF
+
+      - name: Compilar VST3 e Standalone
+        run: cmake --build build --config Release --target MrM_VST3 MrM_Standalone --parallel
+
+      - name: Empacotar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -Recurse "build/MrM_artefacts/Release/VST3/*.vst3" "dist/"
+          Copy-Item "build/MrM_artefacts/Release/Standalone/*.exe" "dist/"
+          Get-ChildItem -Recurse dist | ForEach-Object { $_.FullName }
+          Compress-Archive -Path "dist/*" -DestinationPath "Mr-M-Windows.zip" -Force
+
+      # Baixe pela aba Actions -> execucao -> "Mr-M-Windows".
+      # Copie a pasta .vst3 para C:\Program Files\Common Files\VST3
+      - name: Guardar o pacote
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mr-M-Windows
+          path: Mr-M-Windows.zip
