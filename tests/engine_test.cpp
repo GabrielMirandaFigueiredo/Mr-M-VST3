@@ -1065,6 +1065,208 @@ int main() {
         check(decayed >= 0.0 && decayed < 0.01,
               "ext feedback 5/10: decai sem fonte (sem latch DC)", decayed);
     }
+    {   // Ciclo 5: REVERB de mola (spring tipo Fender) no lugar do
+        // VOLUME do PHONES decorativo. Default 0 = bypass exato;
+        // volumePhones legado alto NAO vira reverb; cauda medida com
+        // decay medio; drip dispersivo em transiente; consistente
+        // entre sample rates; teto preservado com feedback no maximo.
+        auto maxDiff = [](const std::vector<float>& a,
+                          const std::vector<float>& b) {
+            double m = 0.0;
+            for (size_t i = 0; i < a.size() && i < b.size(); ++i)
+                m = std::max(m, (double)std::abs(a[i] - b[i]));
+            return m;
+        };
+        Params def;
+        check(def.reverbMix == 0.0, "reverb: default 0 (bypass)", def.reverbMix);
+        // Bypass amostra a amostra, inclusive com feedback ligado e
+        // com o legado volumePhones no maximo (estado antigo).
+        Params base = cleanPatch();
+        base.extOn = true; base.extLevel = 0.7;
+        Params legacy = base; legacy.volumePhones = 1.0; legacy.reverbMix = 0.0;
+        check(maxDiff(play(base, 45, 1.0), play(legacy, 45, 1.0)) == 0.0,
+              "reverb: 0 identico; phones legado nao vira reverb", 0.0);
+        Params legacyTone; legacyTone.a440On = true; legacyTone.volume = 1.0;
+        legacyTone.volumePhones = 1.0;
+        Params toneRef = legacyTone; toneRef.volumePhones = 0.0;
+        auto renderIdle = [](Params q) {
+            Engine e; e.prepare(48000.0); e.setParams(q);
+            std::vector<float> a(48000);
+            for (auto& s2 : a) s2 = (float)e.processSample();
+            return a;
+        };
+        check(maxDiff(renderIdle(toneRef), renderIdle(legacyTone)) == 0.0,
+              "reverb: A-440 identico c/ phones legado alto", 0.0);
+
+        // Cauda: nota de 0,5 s, release curto; so a mola continua.
+        auto tailRender = [](double mix, double sr, double secs) {
+            Params p; p.driftCents = 0.0; p.reverbMix = mix;
+            p.ampEnv.release = 0.015; p.filterEnv.release = 0.015;
+            Engine e; e.prepare(sr); e.setParams(p); e.noteOn(57, 0.95);
+            std::vector<float> a((size_t)(secs * sr));
+            for (size_t i = 0; i < a.size(); ++i) {
+                if (i == (size_t)(0.5 * sr)) e.noteOff(57);
+                a[i] = (float)e.processSample();
+            }
+            return a;
+        };
+        auto wet = tailRender(1.0, 48000.0, 3.5);
+        auto dry = tailRender(0.0, 48000.0, 3.5);
+        double noteRms = rms(wet, 12000, 24000);
+        double tailEarly = rms(wet, 28800, 40800);    // 0,60-0,85 s
+        double tailMid = rms(wet, 72000, 84000);      // 1,50-1,75 s
+        double tailLate = rms(wet, 144000, 156000);   // 3,00-3,25 s
+        check(allFinite(wet) && peak(wet) <= 0.9901,
+              "reverb max: finito, pico <= 0,99", peak(wet));
+        check(tailEarly > 0.02 && tailEarly > 20.0 * rms(dry, 28800, 40800),
+              "reverb max: cauda audivel apos note-off", tailEarly);
+        check(tailMid < tailEarly / 6.0 && tailMid > 0.0008,
+              "reverb: decay medio (cauda em 1,5 s)", tailMid);
+        check(tailLate < noteRms * 0.004,
+              "reverb: -48 dB ou mais em ~3 s (RT60 ~2,5 s)", tailLate);
+        check(rms(dry, 36000, 48000) < 0.002,
+              "reverb 0: sem cauda apos note-off", rms(dry, 36000, 48000));
+
+        // Mix em paralelo: seco nao abaixa, total sobe de forma
+        // monotonica e contida (nao lava o timbre no maximo).
+        auto sustainedRms = [](double mix) {
+            Params p; p.driftCents = 0.0; p.reverbMix = mix;
+            auto a = play(p, 57, 2.0);
+            return rms(a, 48000, 96000);
+        };
+        double s0 = sustainedRms(0.0), s5 = sustainedRms(0.5);
+        double s1 = sustainedRms(1.0);
+        check(s0 < s5 && s5 < s1 && s1 < s0 * 1.6,
+              "reverb: mix monotonico, max contido (razao)", s1 / s0);
+
+        // Drip: burst agudo curto; molhado isolado = mix1 - mix0.
+        // Assinatura da mola: nada antes da primeira ida (~32 ms),
+        // reflexoes metalicas depois e conteudo de agudos caindo com
+        // o tempo (chirp descendente da dispersao + amortecimento).
+        auto burst = [](double mix) {
+            Params p; p.driftCents = 0.0; p.reverbMix = mix;
+            p.wave = {{(int)Waveform::Square, 0, 0}};
+            p.rangeSemis = {{0, 0, 0}};
+            p.oscLevel = {{0.9, 0.0, 0.0}};
+            p.cutoffHz = 9000; p.resonance = 0.1; p.contourOctaves = 0.0;
+            p.ampEnv = {0.001, 0.05, 0.0, 0.008};
+            p.filterEnv = {0.001, 0.05, 0.0, 0.008};
+            Engine e; e.prepare(48000.0); e.setParams(p);
+            e.noteOn(81, 0.95);
+            std::vector<float> a(48000);
+            for (int i = 0; i < 48000; ++i) {
+                if (i == 2400) e.noteOff(81);
+                a[(size_t)i] = (float)e.processSample();
+            }
+            return a;
+        };
+        auto burstWet = burst(1.0), burstDry = burst(0.0);
+        std::vector<float> iso(48000);
+        for (int i = 0; i < 48000; ++i)
+            iso[(size_t)i] = burstWet[(size_t)i] - burstDry[(size_t)i];
+        auto hfRatio = [](const std::vector<float>& v, size_t a, size_t b) {
+            double e = 0.0, d = 0.0;
+            for (size_t i = a + 1; i < b; ++i) {
+                e += (double)v[i] * v[i];
+                double df = (double)v[i] - v[i - 1];
+                d += df * df;
+            }
+            return e > 0.0 ? std::sqrt(d / e) : 0.0;
+        };
+        check(rms(iso, 0, 1200) < 1e-6 && rms(iso, 1440, 2880) > 0.01,
+              "reverb drip: 1a chegada so apos a ida da mola",
+              rms(iso, 1440, 2880));
+        check(peak(iso) > 0.05, "reverb drip: pico do molhado isolado",
+              peak(iso));
+        double hfEarly = hfRatio(iso, 1440, 4320);    // 30-90 ms
+        double hfLate = hfRatio(iso, 8640, 14400);    // 180-300 ms
+        check(hfEarly > hfLate * 1.12,
+              "reverb drip: agudos caem (chirp descendente)",
+              hfEarly / std::max(hfLate, 1e-9));
+
+        // Sample rates: mesma cauda normalizada em 44,1 e 192 kHz, e
+        // troca de SR no mesmo motor (prepare) sem explodir.
+        auto tailRatio = [&](double sr) {
+            auto a = tailRender(1.0, sr, 2.0);
+            double n = rms(a, (size_t)(0.25 * sr), (size_t)(0.5 * sr));
+            double t = rms(a, (size_t)(1.5 * sr), (size_t)(1.75 * sr));
+            return allFinite(a) && peak(a) <= 0.9901 ? t / n : -1.0;
+        };
+        double r44 = tailRatio(44100.0), r192 = tailRatio(192000.0);
+        check(r44 > 0.0 && r192 > 0.0
+                  && r192 / r44 > 0.5 && r192 / r44 < 2.0,
+              "reverb: cauda consistente 44,1 vs 192 kHz", r192 / r44);
+        {
+            Engine e; Params p; p.driftCents = 0.0; p.reverbMix = 1.0;
+            p.ampEnv.release = 0.015; p.filterEnv.release = 0.015;
+            e.prepare(44100.0); e.setParams(p); e.noteOn(57, 0.95);
+            for (int i = 0; i < 22050; ++i) e.processSample();
+            e.prepare(192000.0); e.setParams(p); e.noteOn(57, 0.95);
+            double ss = 0.0, pk = 0.0; bool fin = true;
+            for (int i = 0; i < 192000 * 2; ++i) {
+                if (i == 96000) e.noteOff(57);
+                double s = e.processSample();
+                fin = fin && std::isfinite(s);
+                pk = std::max(pk, std::abs(s));
+                if (i >= 288000) ss += s * s;
+            }
+            double tailSr = std::sqrt(ss / 96000.0);
+            check(fin && pk <= 0.9901 && tailSr > 0.0008,
+                  "reverb: troca de SR c/ cauda viva", tailSr);
+        }
+
+        // Feedback/external no maximo + reverb no maximo + volume no
+        // maximo: teto existente preservado, sem NaN.
+        {
+            Params p; p.driftCents = 0.0; p.reverbMix = 1.0;
+            p.extOn = true; p.extLevel = 1.0; p.volume = 1.0;
+            auto a = play(p, 45, 3.0);
+            check(allFinite(a) && peak(a) <= 0.9901
+                      && rms(a, 96000, 144000) > 0.1,
+                  "reverb+feedback max: teto 0,99, finito", peak(a));
+        }
+        // Fechar o knob, POWER off e CC120 matam a cauda.
+        {
+            Params p; p.driftCents = 0.0; p.reverbMix = 1.0;
+            p.ampEnv.release = 0.015; p.filterEnv.release = 0.015;
+            Engine e; e.prepare(48000.0); e.setParams(p);
+            e.noteOn(57, 0.95);
+            for (int i = 0; i < 24000; ++i) e.processSample();
+            e.noteOff(57);
+            for (int i = 0; i < 12000; ++i) e.processSample();
+            Params closed = p; closed.reverbMix = 0.0;
+            e.setParams(closed);
+            std::vector<float> a(24000);
+            for (auto& s2 : a) s2 = (float)e.processSample();
+            check(rms(a, 12000, 24000) < 1e-4 && e.currentReverbMix() == 0.0,
+                  "reverb: fechar o knob silencia e volta a bypass",
+                  rms(a, 12000, 24000));
+        }
+        {
+            Params p; p.driftCents = 0.0; p.reverbMix = 1.0;
+            p.ampEnv.release = 0.015; p.filterEnv.release = 0.015;
+            Engine e; e.prepare(48000.0); e.setParams(p);
+            e.noteOn(57, 0.95);
+            for (int i = 0; i < 24000; ++i) e.processSample();
+            e.noteOff(57);
+            for (int i = 0; i < 12000; ++i) e.processSample();
+            Params off = p; off.powerOn = false;
+            e.setParams(off);
+            std::vector<float> a(24000);
+            for (auto& s2 : a) s2 = (float)e.processSample();
+            check(rms(a, 4800, 24000) < 1e-3,
+                  "reverb: POWER off silencia a cauda",
+                  rms(a, 4800, 24000));
+            e.setParams(p);
+            e.noteOn(57, 0.95);
+            for (int i = 0; i < 24000; ++i) e.processSample();
+            e.allSoundOff();
+            std::vector<float> b(12000);
+            for (auto& s2 : b) s2 = (float)e.processSample();
+            check(rms(b, 0, 12000) < 1e-4,
+                  "reverb: CC120 limpa o tanque", rms(b, 0, 12000));
+        }
+    }
     std::printf(failures ? "\n%d teste(s) falharam\n" : "\nTodos os testes passaram\n", failures);
     return failures ? 1 : 0;
 }

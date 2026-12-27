@@ -24,6 +24,16 @@ mkdir -p "$PKG/DEBIAN" "$PKG/usr/lib/vst3" "$PKG/usr/bin" \
          "$PKG/usr/share/applications" "$PKG/usr/share/doc/mr-m"
 cp -r "$VST3_SRC" "$PKG/usr/lib/vst3/"
 install -m 0755 "$STANDALONE_SRC" "$PKG/usr/bin/mr-m"
+# Icones hicolor commitados no repo (ciclo 5; nao gerados no CI):
+# rendicoes distintas por tamanho, incl. dedicados 16/24 e 32/48.
+ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+ICON_SRC="$ROOT_DIR/build/assets/icon/hicolor"
+[ -d "$ICON_SRC" ] || ICON_SRC="$ROOT_DIR/assets/icon/hicolor"
+for sz in 16 24 32 48 64 128 256 512; do
+  mkdir -p "$PKG/usr/share/icons/hicolor/${sz}x${sz}/apps"
+  install -m 0644 "$ICON_SRC/${sz}x${sz}/apps/mr-m.png" \
+    "$PKG/usr/share/icons/hicolor/${sz}x${sz}/apps/mr-m.png"
+done
 
 cat > "$PKG/DEBIAN/control" <<EOF
 Package: mr-m
@@ -32,7 +42,7 @@ Section: sound
 Priority: optional
 Architecture: amd64
 Depends: libasound2, libfreetype6, libx11-6, libxext6, libxinerama1, libxrandr2, libxcursor1, libgl1
-Maintainer: Gabriel Miranda Figueiredo
+Maintainer: Yaguareté Audio
 Description: Mr. M - sintetizador VST3 inspirado nos classicos analogicos dos anos 70
  Plugin VST3 (3 osciladores, filtro ladder, modos Mono/Poly/Unison)
  e versao standalone. Instala o VST3 em /usr/lib/vst3 e o
@@ -45,6 +55,7 @@ Type=Application
 Name=Mr. M
 Comment=Sintetizador virtual inspirado nos clássicos analógicos dos anos 70
 Exec=mr-m
+Icon=mr-m
 Terminal=false
 Categories=AudioVideo;Audio;Music;
 EOF
@@ -64,6 +75,8 @@ mkdir -p "$PORT"
 cp -r "$VST3_SRC" "$PORT/"
 install -m 0755 "$STANDALONE_SRC" "$PORT/Mr. M"
 cp "$(dirname "$0")/install.sh" "$PORT/install.sh"
+mkdir -p "$PORT/icons"
+cp -r "$ICON_SRC" "$PORT/icons/hicolor"
 chmod +x "$PORT/install.sh"
 cat > "$PORT/LEIA-ME.txt" <<'EOF'
 Mr. M para Linux (pacote portátil)

@@ -25,11 +25,23 @@ ROOT="$WORK/root"
 mkdir -p "$ROOT/Library/Audio/Plug-Ins/VST3" "$ROOT/Applications"
 cp -R "$BUILD_DIR/Mr. M.vst3" "$ROOT/Library/Audio/Plug-Ins/VST3/"
 cp -R "$BUILD_DIR/Mr. M.app" "$ROOT/Applications/"
+# Icone do bundle: gerado pelo JUCE (ICON_BIG/ICON_SMALL no CMake) a
+# partir dos PNGs commitados em assets/icon/; master full-bleed p/ a
+# mascara do Dock em assets/icon/icon-macos-1024.png (+ mr-m.icns).
+# Nao sobrescrever o bundle aqui (assinatura/identidade); so conferir.
+if ls "$ROOT/Applications/Mr. M.app/Contents/Resources/"*.icns >/dev/null 2>&1; then
+  echo "Icone do bundle: $(ls "$ROOT/Applications/Mr. M.app/Contents/Resources/"*.icns)"
+else
+  echo "AVISO: nenhum .icns no bundle do standalone (conferir ICON_BIG no CMake)"
+fi
 if [ -d "$BUILD_DIR/Mr. M.component" ]; then
   mkdir -p "$ROOT/Library/Audio/Plug-Ins/Components"
   cp -R "$BUILD_DIR/Mr. M.component" "$ROOT/Library/Audio/Plug-Ins/Components/"
 fi
 
+# --identifier mantido no valor historico: e a identidade do pacote
+# nos recibos do macOS (upgrade/desinstalacao), nao o nome exibido.
+# O fabricante exibido vem do COMPANY_NAME no CMakeLists.txt.
 pkgbuild --root "$ROOT" \
   --identifier com.gabriel.mrm \
   --version "$VERSION" \

@@ -6,9 +6,11 @@ using namespace juce;
 namespace {
 std::unique_ptr<AudioParameterFloat> floatParam(const char* id, const char* name,
                                                 float min, float max, float def,
-                                                float skew = 1.0f) {
+                                                float skew = 1.0f,
+                                                int versionHint = 1) {
     return std::make_unique<AudioParameterFloat>(
-        ParameterID{id, 1}, name, NormalisableRange<float>(min, max, 0.0f, skew), def);
+        ParameterID{id, versionHint}, name,
+        NormalisableRange<float>(min, max, 0.0f, skew), def);
 }
 std::unique_ptr<AudioParameterBool> boolParam(const char* id, const char* name, bool def) {
     return std::make_unique<AudioParameterBool>(ParameterID{id, 1}, name, def);
@@ -88,15 +90,18 @@ AudioProcessorValueTreeState::ParameterLayout MrMProcessor::createLayout() {
 
     // Output / extras
     layout.add(floatParam("volume", "Volume", 0.0f, 1.0f, 0.8f));
-    // VOLUME do PHONES: parametro proprio (antes os dois knobs VOLUME do
-    // OUTPUT dividiam "volume" e giravam juntos). No original ele atenua
-    // so o jack de fone e nao mexe na saida principal; como o plugin
-    // renderiza uma saida unica, o parametro existe/gira/salva estado
-    // mas nao afeta o audio (ciclo 4; ate a v0.6 era atenuador em serie
-    // normalizado em 0,8). Default 0,8, igual ao do principal: estado
-    // antigo no default (ou sem este ID) carrega sem salto de nivel.
-    // Ver Engine.h (outputGain).
-    layout.add(floatParam("volumePhones", "Phones Volume", 0.0f, 1.0f, 0.8f));
+    // REVERB de mola (ciclo 5, decisao do Gabriel): o knob que era o
+    // VOLUME do PHONES decorativo ("volumePhones", removido do layout
+    // e da automacao) vira o retorno do tanque de molas. ID novo de
+    // proposito: estado/automacao antigos de volumePhones NAO mapeiam
+    // para ele (no desconhecido e removido em setStateInformation e
+    // reverbMix ausente carrega no default 0 = bypass exato; presets
+    // antigos sem reverbMix sao forcados a 0 em Presets.h). Fica no
+    // lugar do antigo na lista, mas com versionHint 2 (parametro novo:
+    // nao desloca os IDs de indice dos existentes no AU). Faixa 0..1
+    // linear no parametro; a curva do knob (mix^1,5) vive no motor.
+    // Nome exibido p/ host/editor: "Reverb" (serigrafia: REVERB).
+    layout.add(floatParam("reverbMix", "Reverb", 0.0f, 1.0f, 0.0f, 1.0f, 2));
     layout.add(boolParam("mainOn", "Main Output On", true));
     layout.add(boolParam("a440", "A-440 Reference", false));
     layout.add(floatParam("drift", "Analog Drift (cents)", 0.0f, 12.0f, 2.5f));
@@ -168,10 +173,12 @@ mrm::Params MrMProcessor::readParams() {
     p.velocityAmount = getFloat("velocity");
     // Saida crua: quem combina POWER/MAIN OUTPUT/VOLUME principal (e
     // aplica o mesmo ganho ao A-440) e o motor, via outputGain().
-    // volumePhones e repassado p/ o estado/knob, mas o motor o ignora
-    // no ganho da saida principal (atenuador so do jack de fone).
+    // reverbMix e o retorno do tanque de molas (0 = bypass exato).
+    // volumePhones nao existe mais como parametro: o campo legado do
+    // motor fica zerado e ignorado (estado antigo nao vira reverb).
     p.volume = getFloat("volume");
-    p.volumePhones = getFloat("volumePhones");
+    p.reverbMix = getFloat("reverbMix");
+    p.volumePhones = 0.0;
     p.mainOn = getBool("mainOn");
     p.powerOn = getBool("power");
     p.a440On = getBool("a440");
@@ -290,10 +297,13 @@ void MrMProcessor::getStateInformation(MemoryBlock& destData) {
 }
 
 void MrMProcessor::setStateInformation(const void* data, int sizeInBytes) {
-    // Estado antigo pode trazer "skin"/"lfoRate" (removidos no ciclo 2):
-    // o APVTS ignora IDs desconhecidos (setNewState so aplica parametros
+    // Estado antigo pode trazer "skin"/"lfoRate" (removidos no ciclo 2)
+    // e "volumePhones" (removido no ciclo 5, virou o knob REVERB): o
+    // APVTS ignora IDs desconhecidos (setNewState so aplica parametros
     // do layout atual), e aqui os nos inertes sao removidos p/ nao
-    // persistirem nem no estado salvo. O restante carrega normalmente.
+    // persistirem nem no estado salvo. Em particular, volumePhones
+    // alto NAO vira reverb: "reverbMix" ausente carrega no default 0
+    // (bypass exato). O restante carrega normalmente.
     if (auto xml = getXmlFromBinary(data, sizeInBytes)) {
         if (xml->hasTagName(apvts.state.getType())) {
             for (int i = xml->getNumChildElements() - 1; i >= 0; --i) {

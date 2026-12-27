@@ -26,7 +26,22 @@ public:
                           juce::Slider::SliderStyle, juce::Slider&) override;
 };
 
-// Teclado com textura: marfim com veio, pretas brilhantes chanfradas.
+// Slider do painel com hit-test no CORPO da peca, nao nos bounds do
+// sprite (ciclo 2 do 3D, defeito do Tito): knob = disco do corpo
+// (bounds sao o quadro do filmstrip, D/0,62, com sombra no alfa ao
+// redor); roda = faixa da fenda (bounds mais largos que a face).
+// Sem isso, o centro do DECAY caia na roda MOD e a borda do CUTOFF
+// caia no rocker vizinho.
+class PanelSlider : public juce::Slider {
+public:
+    bool hitTest(int x, int y) override;
+    bool disc = false;  // knob rotativo (disco); false = roda (fenda)
+};
+
+// Teclado transparente sobre as teclas renderizadas do fundo: so
+// highlight de tecla pressionada/hover. Bounds comecam no topo das
+// pretas; a faixa de feltro acima das brancas (whiteTopInset) so
+// aceita clique nas pretas -- clicar no feltro nao toca branca.
 class DetailedKeyboard : public juce::MidiKeyboardComponent {
 public:
     using juce::MidiKeyboardComponent::MidiKeyboardComponent;
@@ -34,20 +49,35 @@ public:
                        juce::Colour, juce::Colour) override;
     void drawBlackNote(int, juce::Graphics&, juce::Rectangle<float>, bool, bool,
                        juce::Colour) override;
+    bool hitTest(int x, int y) override;
+    bool mouseDownOnKey(int midiNoteNumber, const juce::MouseEvent&) override;
+    bool mouseDraggedToKey(int midiNoteNumber, const juce::MouseEvent&) override;
+    // Topo visivel das teclas abaixo do topo dos bounds (feltro),
+    // em px logicos do painel: fundo 486 (bounds) -> 508 (teclas).
+    static constexpr float whiteTopInset = 24.0f;
 };
 
-// Rocker do painel vintage: sem ponto indicador; o estado e a inclinacao
-// + a emenda/degrau central. Cor = codigo do original (laranja=modulacao,
-// azul=audio, branco=performance, preto=power).
+// Rocker do painel vintage (gangorra, ciclo 5): sem ponto
+// indicador; o estado e a ponta levantada + crista deslocada +
+// vao/sombra sob ela. Cor = codigo do original (laranja=
+// modulacao, azul=audio, branco=performance, preto=power).
 class PanelSwitch : public juce::ToggleButton {
 public:
     explicit PanelSwitch(juce::Colour c) : colour(c) {}
     void paintButton(juce::Graphics&, bool, bool) override;
+    // Clique so no corpo (~48x24 / 24x48), nao no quadro 90x42 do
+    // sprite (ciclo 2 do 3D, defeito do Tito).
+    bool hitTest(int x, int y) override;
     bool vertical = false;  // OSC.3 CONTROL, WHITE/PINK e POWER
-    // WHITE/PINK (v0.7.1): a metade saliente tem que apontar p/ o nome
-    // serigrafado certo (WHITE em cima, PINK embaixo). Com a convencao
-    // padrao (ligado = metade de cima saliente), noisePink=true levantava
-    // a metade junto ao WHITE -- invertido so neste switch.
+    // Sprite 3D (Vera): 0=laranja, 1=azul, 2=branco, 3=preto.
+    int spriteColour = 0;
+    // Gangorra ciclo 5 (Dora §12.3): a ponta levantada aponta p/
+    // o rotulo da posicao selecionada. Frame 0 = primeira ponta
+    // levantada (esquerda/superior), frame 1 = segunda (direita/
+    // inferior). A convencao padrao do vertical e ligado = frame
+    // 0 (superior); invertRaised troca p/ ligado = frame 1
+    // (inferior): WHITE/PINK (PINK embaixo) e, desde o ciclo 5,
+    // OSC.3 CONTROL e POWER ("ON" serigrafado embaixo).
     bool invertRaised = false;
 private:
     juce::Colour colour;
@@ -75,27 +105,28 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
 
-    // Geometria logica e faixa de escala da janela. v0.7.1 (visual
-    // novo, mockup aprovado pelo Gabriel): barra 36 + cena 824 com o
-    // gabinete em perspectiva simulada (moldura trapezoidal, espessura,
-    // luz quente) ao redor do painel logico 1280x760, que entra
-    // escalado a 0,947 e deslocado -- controles e hitboxes retangulares
-    // continuam alinhados ao desenho (sem warp de perspectiva, que
-    // borraria a serigrafia e exigiria remapear cada evento).
+    // Geometria logica e faixa de escala da janela. v0.7.2 candidata
+    // (local, aguardando aprovacao): barra 36 + cena 824 com o gabinete
+    // em perspectiva simulada mais forte (tampo, laterais que alargam
+    // p/ a frente, labio frontal espesso, luz quente) ao redor do
+    // painel logico 1280x760, que entra escalado a 0,925 e deslocado --
+    // controles e hitboxes retangulares continuam alinhados ao desenho
+    // (sem warp de perspectiva, que borraria a serigrafia e exigiria
+    // remapear cada evento; a perspectiva vive no gabinete/teclado).
     static constexpr int kLogicalWidth = 1280;
     static constexpr int kBarHeight = 36;
     static constexpr int kPanelHeight = 760;
     static constexpr int kLogicalHeight = 860;  // barra + cena
-    static constexpr int kPanelX = 34;
-    static constexpr int kPanelY = 64;
-    static constexpr double kPanelScale = 1212.0 / 1280.0;
+    static constexpr int kPanelX = 48;
+    static constexpr int kPanelY = 70;
+    static constexpr double kPanelScale = 1184.0 / 1280.0;
     static constexpr double kMinScale = 0.65;
     static constexpr double kMaxScale = 1.6;
 
 private:
     struct Knob {
         juce::String id;
-        juce::Slider slider;
+        PanelSlider slider;
         juce::Label title;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
     };
@@ -115,8 +146,7 @@ private:
                      int w = 52, int h = 22);
     void layoutPanel();   // posicoes logicas 1280x760 (inalteradas)
     void layoutBar();     // posicoes logicas da barra de presets
-    void paintScene(juce::Graphics&);  // barra + fundo + gabinete
-    void paintLightOverlay(juce::Graphics&);
+    void paintScene(juce::Graphics&);  // barra + fundo 3D (assets/fundo.jpg)
     void paintPanel(juce::Graphics&);
     void timerCallback() override;
     void refreshSegmented();
@@ -151,8 +181,7 @@ private:
     // Declarados antes dos controles: os controles sao filhos do panel
     // e se desanexam sozinhos na destruicao.
     LogicalSurface canvas;
-    LogicalSurface panel;
-    LogicalSurface lightOverlay;  // luz quente/vinheta, sem mouse
+    LogicalSurface panel;  // transparente: so serigrafia sobre o fundo 3D
     std::vector<std::unique_ptr<Knob>> knobs;
     std::vector<std::unique_ptr<Switch>> switches;
     std::map<juce::String, Knob*> knobById;
@@ -161,9 +190,9 @@ private:
 
     juce::TextButton modeButtons[3];
     juce::Label modeLabel;
-    Knob* phonesKnob = nullptr;
+    Knob* reverbKnob = nullptr;  // ciclo 5: era o VOLUME do PHONES
     Knob* mainVolumeKnob = nullptr;
-    juce::Slider pitchWheel, modWheel;
+    PanelSlider pitchWheel, modWheel;
     juce::Label pitchLabel, modLabel;
     DetailedKeyboard keyboard;
 

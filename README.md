@@ -2,20 +2,26 @@
 
 ![Painel do Mr. M](docs/images/painel.svg)
 
-O **Mr. M** é um sintetizador virtual (VST3 + standalone) inspirado nos
+O **Mr. M**, da **Yaguareté Audio**, é um sintetizador virtual
+(VST3 + standalone) inspirado nos
 sintetizadores analógicos monofônicos clássicos de 3 osciladores dos anos
 1970, feito do zero em C++17 + JUCE 8. O painel reproduz as proporções e
 os controles do equipamento de referência: gabinete de nogueira em
 perspectiva leve vista de cima, Controllers, Oscillator Bank, Mixer,
 Modifiers (Filter + Loudness Contour), Output, faixa de madeira com
 plaqueta **Mr. M** (com a versão gravada embaixo do nome), teclado de
-44 teclas clicável, rodas de pitch/mod e jacks decorativos de
-footswitch. A janela é **redimensionável** (arraste o canto, proporção
+44 teclas clicável, rodas de pitch/mod assentadas na cavidade em
+perspectiva e jacks decorativos (footswitch e PHONES). A cena tem
+iluminação intencional de estúdio anos 70: chave quente de
+cima-esquerda, sombras curtas para baixo-direita e poça de luz no
+fundo, sem lavar a serigrafia. A janela é **redimensionável** (arraste o canto, proporção
 fixa, de 0,65× a 1,6× do tamanho padrão 1280×860; o tamanho fica salvo
 no estado do plugin).
 
 As adições ao painel original são o switch **MODE** (Mono/Poly/Unison)
-em Controllers, no mesmo tamanho e plástico dos demais switches, e a
+em Controllers, no mesmo tamanho e plástico dos demais switches, o
+knob **REVERB** de mola em Output (no lugar do VOLUME do PHONES, que
+era decorativo; o jack PHONES continua decorativo ao lado dele) e a
 **barra superior discreta** de presets + **Check for Updates** (ver
 [Presets](#presets) e [Atualizações](#atualizações-check-for-updates)).
 Não há folha de patch nem seletor de visual. Alguns parâmetros extras (drift,
@@ -119,8 +125,13 @@ oscilador está ligado no Mixer.
 ## Tour do painel
 
 Todos os knobs contínuos usam a escala serigrafada clássica de 0 a 10
-(sem leituras digitais, como no original). Switches basculantes ligam
-para cima ("ON" embaixo indica a posição ligada em vários deles).
+(sem leituras digitais, como no original). Os switches são chaves
+gangorra: a ponta levantada aponta para o rótulo da posição
+selecionada — nos horizontais, ON é a ponta direita levantada; no
+OSC.3 CONTROL e no POWER (verticais, "ON" serigrafado embaixo), ON é
+a ponta inferior levantada; no WHITE/PINK, WHITE é a superior e
+PINK a inferior. A crista deslocada e a sombra sob a ponta levantada
+denunciam o estado num relance.
 
 ### Controllers
 
@@ -136,7 +147,8 @@ para cima ("ON" embaixo indica a posição ligada em vários deles).
   [Modulação explicada](#modulação-explicada)).
 - **OSCILLATOR MODULATION** (switch laranja) — liga a modulação de
   pitch dos osciladores 1 e 2 pela fonte escolhida no MODULATION MIX.
-- **MODE: MONO / POLY / UNISON** — a única adição ao painel original:
+- **MODE: MONO / POLY / UNISON** — adição ao painel original (a outra
+  é o REVERB de mola, em Output):
   - **MONO**: 1 voz, prioridade da nota mais grave, glide/legato —
     o comportamento clássico para baixo e lead.
   - **POLY**: até 8 vozes independentes, para acordes.
@@ -258,10 +270,18 @@ de baixo):
 - **A-440** (switch) — tom de referência de 440 Hz para afinar outros
   instrumentos. Ele respeita POWER, MAIN OUTPUT e o VOLUME principal:
   com qualquer um desligado/zerado, silêncio.
-- **VOLUME** (de baixo) + jack **PHONES** — no equipamento original,
-  esse knob atenua só o jack de fone. Como o plugin renderiza uma
-  única saída, o knob gira e salva no estado, mas **não altera o áudio
-  da DAW** (comportamento fiel ao original, verificado por medição).
+- **REVERB** (knob de baixo) — reverb de mola tipo tanque de
+  amplificador (3 molas, drip/chirp metálico nos ataques, cauda de
+  ~2,5 s), adição do Mr. M no lugar do VOLUME do PHONES do original.
+  Em **0 é bypass exato** (padrão: som idêntico ao de antes do
+  reverb, amostra a amostra); suba para ambiência discreta (3–5 na
+  escala) ou efeito cheio (8–10). O retorno soma sem abaixar o seco,
+  como o pot de retorno de um tanque; POWER/MAIN OUTPUT desligados
+  silenciam também a cauda. Presets de fábrica e estados antigos
+  (de quando o knob era o VOLUME do PHONES) carregam com reverb em
+  0 — abra o knob depois de carregar, se quiser. O jack **PHONES**
+  ao lado continua decorativo, como os jacks de footswitch: não
+  altera a saída renderizada.
 - **POWER** (switch vertical preto + piloto vermelho) — desliga o
   instrumento inteiro, incluindo o A-440.
 
@@ -269,6 +289,10 @@ de baixo):
 
 ![Teclado e rodas](docs/images/teclado-rodas.svg)
 
+- As rodas assentam na cavidade em perspectiva do painel esquerdo
+  (eixo inclinado casando com a fenda, estrias horizontais); o ponto
+  escuro de referência viaja pela face seguindo essa inclinação, e
+  o clique acompanha a faixa inclinada da fenda.
 - **PITCH** (roda esquerda) — pitch bend de ±7 semitons, com retorno
   ao centro ao soltar (arraste com o mouse; a rodinha do mouse não mexe
   nela, para o bend não ficar preso fora do centro). Via MIDI, a roda
@@ -319,8 +343,9 @@ são parâmetros): presets com vibrato já vêm com o oscilador 3 pronto em
 ### Presets de fábrica (30)
 
 Receitas desenhadas para os parâmetros do Mr. M a partir das referências
-abaixo — nenhum valor é folha de patch oficial, e efeitos de disco
-(reverb, chorus, compressão) não estão incluídos. Detalhes e fontes em
+abaixo — nenhum valor é folha de patch oficial. Os presets não trazem
+reverb aberto (carregar um preset de fábrica zera o knob REVERB);
+efeitos de disco (chorus, compressão) não estão incluídos. Detalhes e fontes em
 [`docs/presets-referencias.md`](docs/presets-referencias.md); o banco
 editável é [`docs/presets-fabrica.json`](docs/presets-fabrica.json)
 (embutido no binário na compilação).
@@ -500,8 +525,8 @@ oscilador (Frequency ±700 cents; com OSC.3 CONTROL desligado o osc 3
 expande para ±3 oitavas), volumes e switches do Mixer, External Input
 Volume (0–10), Noise Volume e White/Pink, Cutoff (10 Hz–20 kHz),
 Emphasis, Amount of Contour (0–6,3 oitavas), tempos/sustain dos dois
-envelopes, Keyboard Control 1/2, Filter Modulation, Volume, Phones
-Volume (sem efeito na saída, ver Output), Main Output, A-440, Power e
+envelopes, Keyboard Control 1/2, Filter Modulation, Volume, Reverb
+(0–1, padrão 0 = bypass; ver Output), Main Output, A-440, Power e
 Mode (Mono/Poly/Unison). O estado completo (parâmetros, nome do preset
 atual e tamanho da janela) é salvo no projeto da DAW; presets próprios
 ficam na pasta do usuário (ver [Presets](#presets)).
@@ -514,7 +539,7 @@ baixado automaticamente pelo CMake (FetchContent).
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
-xvfb-run ctest --test-dir build # motor (152) + interface (editor precisa de display)
+xvfb-run ctest --test-dir build # motor (170) + interface (editor precisa de display)
 ./build/render_demo demos       # regenera os WAVs de demonstração
 ```
 
@@ -541,13 +566,13 @@ Source/FactoryPresets.h    banco de fábrica embutido (gerado de
                            tools/generate_factory_presets.py)
 Source/Presets.h           presets de fábrica/usuário (JSON)
 Source/UpdateChecker.h     lógica do check for updates (testável)
-tests/engine_test.cpp      152 testes do motor (medições, não audição)
+tests/engine_test.cpp      170 testes do motor (medições, não audição)
 tests/editor_test.cpp      presets renderizados, update checker,
-                           escala/hit-test, rodas, rocker WHITE/PINK
+                           escala/hit-test, rodas, gangorra, reverb
 tools/render_demo.cpp      renderiza as demos em WAV
 tools/snapshot.cpp         renderiza screenshot do painel
 docs/                      dossiês de referência e relatórios de
-                           validação multiagente (4 ciclos)
+                           validação multiagente (ciclos 1-5)
 docs/images/               fotos do painel usadas neste manual
                            (SVG com PNG embutido)
 installer/                 scripts dos instaladores (Inno Setup,
@@ -556,10 +581,11 @@ installer/                 scripts dos instaladores (Inno Setup,
                            (Windows, Linux e macOS)
 ```
 
-Validação: força-tarefa de 10 agentes em 4 ciclos (knobs, switches,
-texturas, motor, pesquisas visual/sonora, testador e três juízes de
-fidelidade com rigor crescente). Testador aprovou nos 4 ciclos
-(84/84 testes); o juiz de critério máximo (+200%) ainda apontou
+Validação: força-tarefa de 10 agentes em ciclos (knobs, switches
+gangorra, rodas em perspectiva, iluminação, reverb de mola, ícone e
+fabricante no ciclo 5; texturas, motor, pesquisas visual/sonora,
+testador e três juízes de fidelidade com rigor crescente). O juiz de
+critério máximo (+200%) ainda apontou
 acabamento fino a 300% de zoom e incertezas sonoras documentadas em
 `docs/ciclo-4-agente-10.md`. A comparação sonora foi feita por
 especificações publicadas e medições — ninguém "ouviu" como humano; o
@@ -567,10 +593,13 @@ julgamento final de timbre é de ouvido, na DAW.
 
 ## Ressalvas honestas
 
-- **Nome:** o produto se chama **Mr. M** (plaqueta, nome na DAW e
-  arquivos). Internamente, o ID de estado salvo continua sendo o nome
-  antigo do projeto, só para não quebrar estado/presets já salvos; o
-  código de plugin (`Mnmg`) e o fabricante também foram mantidos.
+- **Nome e fabricante:** o produto se chama **Mr. M** (plaqueta, nome
+  na DAW e arquivos), da **Yaguareté Audio** (fabricante exibido na
+  DAW). Internamente, o ID de estado salvo continua sendo o nome
+  antigo do projeto e os códigos de fabricante/plugin (`Gabr`/`Mnmg`)
+  foram mantidos, só para não quebrar estado/presets/projetos já
+  salvos — projeto antigo carrega normalmente; só o agrupamento por
+  fabricante na DAW passa a mostrar o nome novo.
   Ainda assim, é um clone de estudo: para vender/publicar
   comercialmente, avalie marca e a licença do JUCE para uso comercial.
 - **Instaladores sem assinatura:** o do Windows não tem assinatura
@@ -578,9 +607,10 @@ julgamento final de timbre é de ouvido, na DAW.
   macOS não é notarizado pela Apple (abertura manual na primeira
   vez, como explicado na instalação). O `.deb` é para Debian/Ubuntu
   e derivados; outras distribuições usam o tar.gz portátil.
-- **PHONES** não altera a saída renderizada (fiel ao original, que só
-  atenua o jack de fone) e os jacks GLIDE/DECAY do painel do teclado
-  são decorativos.
+- O jack **PHONES** e os jacks GLIDE/DECAY do painel do teclado são
+  decorativos e não alteram a saída renderizada; quem atua no áudio
+  ao lado do PHONES é o knob **REVERB** de mola (adição do Mr. M,
+  padrão 0 = bypass).
 - **Incertezas documentadas:** alguns valores do circuito original não
   têm fonte primária conclusiva (ex.: RANGE `LO` em −48 vs −60
   semitons, largura exata do pulso, curvas dos knobs, drift de

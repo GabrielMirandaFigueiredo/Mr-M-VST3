@@ -13,7 +13,7 @@
 AppId={{8F3A2C41-6B7D-4E2A-9C51-4D2E7A1B0F33}
 AppName=Mr. M
 AppVersion={#AppVersion}
-AppPublisher=Gabriel Miranda Figueiredo
+AppPublisher=Yaguareté Audio
 DefaultDirName={autopf}\Mr. M
 DefaultGroupName=Mr. M
 DisableProgramGroupPage=yes
@@ -26,6 +26,9 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayName=Mr. M {#AppVersion}
+; Icone final commitado no repo (ciclo 5); nao gerado no CI.
+SetupIconFile=..\..\build\assets\icon\mr-m.ico
+UninstallDisplayIcon={app}\mr-m.ico
 
 [Languages]
 Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
@@ -39,10 +42,12 @@ Name: "desktopicon"; Description: "Criar atalho do standalone na área de trabal
 Source: "{#SourceDir}\Mr. M.vst3\*"; DestDir: "{commoncf}\VST3\Mr. M.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion
 ; Standalone
 Source: "{#SourceDir}\Mr. M.exe"; DestDir: "{app}"; Flags: ignoreversion
+; .ico multi-tamanho (rendicoes distintas 16-256) p/ atalhos/desinstalador
+Source: "..\..\build\assets\icon\mr-m.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Mr. M (standalone)"; Filename: "{app}\Mr. M.exe"
-Name: "{autodesktop}\Mr. M"; Filename: "{app}\Mr. M.exe"; Tasks: desktopicon
+Name: "{group}\Mr. M (standalone)"; Filename: "{app}\Mr. M.exe"; IconFilename: "{app}\mr-m.ico"
+Name: "{autodesktop}\Mr. M"; Filename: "{app}\Mr. M.exe"; IconFilename: "{app}\mr-m.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Mr. M.exe"; Description: "Abrir o Mr. M standalone agora"; Flags: nowait postinstall skipifsilent unchecked

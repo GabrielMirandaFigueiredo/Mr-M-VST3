@@ -2,8 +2,10 @@
 // renderizam medidos (sem silencio/clipping absurdo), preset do usuario
 // salva/carrega/exclui em pasta temporaria, nome modificado ("*"),
 // update checker com fixture local (sem rede), janela redimensionavel
-// com hit-test nas posicoes escaladas, rodas MIDI->tela e rocker
-// WHITE/PINK apontando p/ o nome certo.
+// com hit-test nas posicoes escaladas, rodas MIDI->tela, gangorra
+// ciclo 5 (crista/ponta levantada apontando p/ o rotulo: horizontais,
+// WHITE/PINK, OSC.3 CONTROL e POWER), knob REVERB de mola religado
+// e rodas em perspectiva (centro +1,3, hit inclinado).
 // Precisa de display p/ instanciar o editor: xvfb-run ./build/editor_test
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
@@ -26,6 +28,13 @@ Component* findById(Component& root, const String& id) {
     if (root.getComponentID() == id) return &root;
     for (auto* child : root.getChildren())
         if (auto* found = findById(*child, id)) return found;
+    return nullptr;
+}
+
+MidiKeyboardComponent* findKeyboard(Component& root) {
+    if (auto* kb = dynamic_cast<MidiKeyboardComponent*>(&root)) return kb;
+    for (auto* child : root.getChildren())
+        if (auto* found = findKeyboard(*child)) return found;
     return nullptr;
 }
 
@@ -67,17 +76,28 @@ RenderStats renderPreset(MrMProcessor& processor, int note = 45) {
     return stats;
 }
 
-double regionBrightness(const Image& image, Rectangle<int> area) {
-    double acc = 0;
-    int count = 0;
-    for (int y = area.getY(); y < area.getBottom(); ++y)
-        for (int x = area.getX(); x < area.getRight(); ++x) {
-            auto c = image.getPixelAt(x, y);
+// Posicao relativa (0..1) do pico de brilho ao longo do eixo longo
+// de um rocker gangorra (ciclo 5): a crista transversal fica a
+// 62-68% a partir da ponta pressionada -- pico na segunda metade
+// quando a segunda ponta esta levantada (ON horizontal, PINK,
+// OSC.3/POWER ligados) e na primeira quando a primeira esta
+// levantada (OFF, WHITE). Medido no painel real: ~0,58-0,66 x
+// ~0,24-0,32. (cx,cy) = centro do corpo no canvas 1280x860.
+double rockerCrestRel(const Image& image, int cx, int cy, bool vertical) {
+    double best = -1.0;
+    int bestPos = 0;
+    for (int d = -19; d <= 19; ++d) {
+        double acc = 0.0;
+        for (int o = -5; o <= 5; ++o) {
+            auto c = vertical ? image.getPixelAt(cx + o, cy + d)
+                              : image.getPixelAt(cx + d, cy + o);
             acc += (c.getRed() + c.getGreen() + c.getBlue()) / 3.0;
-            ++count;
         }
-    return count > 0 ? acc / count : 0.0;
+        if (acc > best) { best = acc; bestPos = d; }
+    }
+    return (bestPos + 19) / 38.0;
 }
+
 }  // namespace
 
 int main() {
@@ -308,6 +328,52 @@ int main() {
                 nameButton, nameButton->getLocalBounds().getCentre().toFloat());
             check(editor.getComponentAt(nameCentre.toInt()) == nameButton,
                   "editor: hit-test barra em " + String(width) + "px");
+            // v0.7.2: hit-test de rocker, rodas, teclado e updates
+            // nas posicoes escaladas (perspectiva so no desenho).
+            for (const char* id : {"noisePink", "pitchWheel", "modWheel",
+                                   "barUpdate", "filterModOn", "glideOn",
+                                   "decayOn"}) {
+                auto* comp = findById(editor, id);
+                auto pt = editor.getLocalPoint(
+                    comp, comp->getLocalBounds().getCentre().toFloat());
+                check(comp != nullptr
+                          && editor.getComponentAt(pt.toInt()) == comp,
+                      "editor: hit-test " + String(id) + " em "
+                          + String(width) + "px");
+            }
+            // Ciclo 2 do 3D (criterio do Tito): o centro do DECAY
+            // nao pode clicar na roda MOD (coberto pelo decayOn
+            // acima) e a borda esquerda do disco do CUTOFF/FILTER
+            // ATTACK nao pode cair nos rockers filterModOn/
+            // keyControl2. Ponto a 19 px logicos do centro do knob
+            // (disco de raio 22), na altura do centro.
+            for (const char* id : {"cutoff", "fAttack"}) {
+                auto* knob = findById(editor, id);
+                auto c = knob->getLocalBounds().getCentre().toFloat();
+                auto pt = editor.getLocalPoint(
+                    knob, Point<float>(c.x - 19.0f, c.y));
+                check(knob != nullptr
+                          && editor.getComponentAt(pt.toInt()) == knob,
+                      "editor: borda esquerda " + String(id) + " em "
+                          + String(width) + "px");
+            }
+            auto* kb = findKeyboard(editor);
+            auto kbPt = editor.getLocalPoint(
+                kb, Point<float>(kb->getWidth() * 0.5f,
+                                 kb->getHeight() * 0.85f));
+            check(kb != nullptr && editor.getComponentAt(kbPt.toInt()) == kb,
+                  "editor: hit-test teclado em " + String(width) + "px");
+            // Feltro acima das brancas nao e teclado (nao toca
+            // branca); o topo de uma preta e.
+            auto feltroPt = editor.getLocalPoint(
+                kb, Point<float>(20.0f, 12.0f));
+            check(editor.getComponentAt(feltroPt.toInt()) != kb,
+                  "editor: feltro acima das brancas em "
+                      + String(width) + "px");
+            auto pretaPt = editor.getLocalPoint(
+                kb, Point<float>(41.5f, 12.0f));
+            check(editor.getComponentAt(pretaPt.toInt()) == kb,
+                  "editor: topo da preta em " + String(width) + "px");
         }
         check((int)processor.apvts.state.getProperty("editorWidth", 0) == 2048,
               "editor: tamanho lembrado no estado");
@@ -329,6 +395,55 @@ int main() {
                   && std::abs(pitch->getValue()) < 0.01,
               "rodas: reset MIDI refletido na tela");
 
+        // Ciclo 5: knob REVERB de mola religado (era o VOLUME do
+        // PHONES decorativo); o ID legado nao existe mais no editor.
+        auto* reverb = dynamic_cast<Slider*>(findById(editor, "reverbMix"));
+        check(reverb != nullptr
+                  && findById(editor, "volumePhones") == nullptr,
+              "reverb: knob reverbMix presente, volumePhones fora");
+        check(reverb != nullptr
+                  && reverb->getTooltip().contains("mola"),
+              "reverb: tooltip do tanque de mola");
+        processor.apvts.getParameter("reverbMix")
+            ->setValueNotifyingHost(0.7f);
+        MessageManager::getInstance()->runDispatchLoopUntil(150);
+        check(reverb != nullptr && std::abs(reverb->getValue() - 0.7) < 0.01,
+              "reverb: attachment reflete o parametro",
+              reverb != nullptr ? reverb->getValue() : -1.0);
+        processor.apvts.getParameter("reverbMix")
+            ->setValueNotifyingHost(0.0f);
+        MessageManager::getInstance()->runDispatchLoopUntil(150);
+
+        // Ciclo 5 (Otto): centros das rodas +1,3 px logico em x
+        // (81,3/141,3,601 -> canvas (123,2,625,9)/(178,7,625,9) a
+        // 1280px) e hit-test inclinado seguindo a cavidade:
+        // centro da fenda no topo/baixo acerta a roda, 13 px fora
+        // da linha inclinada nao acerta. O ponto do topo da fenda
+        // MOD fica logo abaixo do corpo do DECAY (que termina em
+        // y logico 542; a fenda comeca em 546) -- sem cruzamento.
+        for (auto* wheel : {pitch, mod}) {
+            auto c = editor.getLocalPoint(
+                wheel, wheel->getLocalBounds().getCentre().toFloat());
+            double expectedX = wheel == pitch ? 123.2 : 178.7;
+            check(std::abs(c.x - expectedX) < 1.5
+                      && std::abs(c.y - 625.9) < 1.5,
+                  "rodas: centro +1,3px " + wheel->getComponentID(),
+                  c.x);
+            auto hitAt = [&](Point<float> local) {
+                return editor.getComponentAt(
+                    editor.getLocalPoint(wheel, local).toInt());
+            };
+            // Linha central inclinada: x = 14 - 0,070*(y-59).
+            check(hitAt({17.5f, 9.0f}) == wheel
+                      && hitAt({10.5f, 109.0f}) == wheel,
+                  "rodas: hit na linha inclinada "
+                      + wheel->getComponentID());
+            check(hitAt({4.5f, 9.0f}) != wheel
+                      && hitAt({23.5f, 109.0f}) != wheel,
+                  "rodas: fora da faixa inclinada nao acerta "
+                      + wheel->getComponentID());
+        }
+
         // Mexer num parametro marca "*" na barra (via parameterChanged).
         processor.apvts.getParameter("emphasis")
             ->setValueNotifyingHost(0.9f);
@@ -336,34 +451,66 @@ int main() {
         check(nameButton->getButtonText().endsWith("*"),
               "editor: mexer em knob marca Nome* na barra");
 
-        // Rocker WHITE/PINK: metade saliente (mais clara) aponta p/ o
-        // nome certo. Centro no canvas: painel (34,64) escala 0,947 ->
-        // (34+762*0,947, 64+246*0,947) ~= (756, 297); corpo ~15x43.
+        // Gangorra ciclo 5 (Dora §12.3): a ponta levantada aponta
+        // p/ o rotulo da posicao selecionada; a crista transversal
+        // (pico de brilho no eixo longo) fica a 62-68% a partir da
+        // ponta pressionada. Assinatura medida no painel real:
+        // segunda ponta levantada = pico rel. ~0,58-0,66; primeira
+        // levantada = ~0,24-0,32. Centros no canvas 1280x860:
+        // on1 (626,175) horizontal, noisePink (753,298), osc3
+        // (240,351), power (1185,309) verticais.
         auto* noisePink = dynamic_cast<PanelSwitch*>(
             findById(editor, "noisePink"));
-        check(noisePink != nullptr && noisePink->invertRaised,
-              "rocker: WHITE/PINK invertido");
+        auto* osc3 = dynamic_cast<PanelSwitch*>(
+            findById(editor, "osc3Control"));
+        auto* powerSw = dynamic_cast<PanelSwitch*>(
+            findById(editor, "power"));
+        auto* on1 = dynamic_cast<PanelSwitch*>(findById(editor, "on1"));
+        check(noisePink != nullptr && noisePink->invertRaised
+                  && osc3 != nullptr && osc3->invertRaised
+                  && powerSw != nullptr && powerSw->invertRaised
+                  && on1 != nullptr && !on1->invertRaised,
+              "gangorra: invertRaised so nos verticais ON-embaixo");
         auto renderEditor = [&] {
             Image image(Image::RGB, 1280, MrMEditor::kLogicalHeight, true);
             Graphics g(image);
             editor.paintEntireComponent(g, true);
             return image;
         };
-        auto* pinkParam = processor.apvts.getParameter("noisePink");
-        pinkParam->setValueNotifyingHost(1.0f);  // PINK (embaixo)
-        MessageManager::getInstance()->runDispatchLoopUntil(100);
-        auto pinkImage = renderEditor();
-        double pinkTop = regionBrightness(pinkImage, {751, 279, 10, 12});
-        double pinkBottom = regionBrightness(pinkImage, {751, 303, 10, 12});
-        pinkParam->setValueNotifyingHost(0.0f);  // WHITE (em cima)
-        MessageManager::getInstance()->runDispatchLoopUntil(100);
-        auto whiteImage = renderEditor();
-        double whiteTop = regionBrightness(whiteImage, {751, 279, 10, 12});
-        double whiteBottom = regionBrightness(whiteImage, {751, 303, 10, 12});
-        std::printf("      rocker PINK: topo %.1f base %.1f | WHITE: topo %.1f base %.1f\n",
-                    pinkTop, pinkBottom, whiteTop, whiteBottom);
-        check(pinkBottom > pinkTop && whiteTop > whiteBottom,
-              "rocker: saliente junto ao nome certo (WHITE/PINK)");
+        struct RockerCase {
+            const char* id; int cx, cy; bool vertical;
+            const char* onName; const char* offName;
+        };
+        for (auto rc : {RockerCase{"on1", 626, 175, false,
+                                   "ON direita levantada", "OFF esquerda"},
+                        RockerCase{"noisePink", 753, 298, true,
+                                   "PINK inferior", "WHITE superior"},
+                        RockerCase{"osc3Control", 240, 351, true,
+                                   "ON inferior (ON embaixo)", "OFF superior"},
+                        RockerCase{"power", 1185, 309, true,
+                                   "ON inferior (ON embaixo)", "OFF superior"}}) {
+            auto* param = processor.apvts.getParameter(rc.id);
+            param->setValueNotifyingHost(1.0f);
+            MessageManager::getInstance()->runDispatchLoopUntil(100);
+            double crestOn = rockerCrestRel(renderEditor(), rc.cx, rc.cy,
+                                            rc.vertical);
+            param->setValueNotifyingHost(0.0f);
+            MessageManager::getInstance()->runDispatchLoopUntil(100);
+            double crestOff = rockerCrestRel(renderEditor(), rc.cx, rc.cy,
+                                             rc.vertical);
+            std::printf("      gangorra %-12s crista ON %.2f OFF %.2f\n",
+                        rc.id, crestOn, crestOff);
+            check(crestOn > 0.50 && crestOff < 0.45,
+                  String("gangorra ") + rc.id + ": " + rc.onName
+                      + " / " + rc.offName,
+                  crestOn);
+            param->setValueNotifyingHost(1.0f);  // restaura ligado
+            MessageManager::getInstance()->runDispatchLoopUntil(50);
+        }
+        // WHITE e o estado desligado do noisePink: restaura WHITE.
+        processor.apvts.getParameter("noisePink")
+            ->setValueNotifyingHost(0.0f);
+        MessageManager::getInstance()->runDispatchLoopUntil(50);
     }
     // Tamanho lembrado: novo editor abre na largura salva.
     processor.apvts.state.setProperty("editorWidth", 1024, nullptr);

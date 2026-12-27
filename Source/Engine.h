@@ -73,19 +73,17 @@ constexpr double kOverloadThreshold = 0.80;
 // o mesmo nivel que a soma fixa antiga tinha, so que agora seguindo os
 // controles da saida principal.
 constexpr double kA440Level = 0.15;
-// VOLUME do PHONES (ciclo 4, correcao do P0 do juiz 3): no original e um
-// atenuador independente, SO do jack de fone -- gira-lo nao atenua nem
-// amplifica a saida principal (MAIN OUTPUT). O plugin renderiza uma
-// saida unica (a principal), entao a semantica fiel e: o parametro
-// existe, o knob gira e o valor salva/restaura no estado, mas ele NAO
-// entra no ganho do audio renderizado (nem das vozes, nem do A-440, nem
-// da tomada de feedback, que e da saida principal). Ate a v0.6 ele era
-// um atenuador em serie normalizado em 0,8 (phones 1,0 = +25% na saida
-// principal; phones 0,4 = metade) -- divergencia funcional removida.
-// O default segue 0,8 (posicao 8/10, igual a do principal): estado
-// antigo no default carrega com nivel identico ao de antes, sem salto;
-// estado antigo com phones fora do default passa a soar pelo VOLUME
-// principal apenas, que e exatamente a correcao pedida.
+// VOLUME do PHONES (ciclo 4) -> REVERB de mola (ciclo 5, decisao do
+// Gabriel): o knob decorativo do PHONES vira REVERB (spring tipo
+// amplificador Fender). O parametro de host "volumePhones" SAIU do
+// layout/automacao e entrou "reverbMix" (0..1, default 0). Estado
+// antigo com volumePhones alto NAO vira reverb: o no desconhecido e
+// removido em setStateInformation, reverbMix ausente carrega no
+// default 0 (bypass exato, amostra a amostra) e presets antigos sem
+// reverbMix sao forcados a 0 ao aplicar (Presets.h). O campo
+// Params::volumePhones fica apenas como legado ignorado (compat. de
+// API/testes): o processor nao o le de parametro nenhum e o motor
+// nunca o usa -- nem no ganho, nem como mix de reverb.
 
 inline double clampd(double v, double lo, double hi) { return std::min(hi, std::max(lo, v)); }
 inline double midiToFreq(double note) { return 440.0 * std::pow(2.0, (note - 69.0) / 12.0); }
@@ -155,13 +153,13 @@ struct Params {
     bool oscModOn = false;
     bool filterModOn = false;
     double velocityAmount = 0.0;    // extra de automacao; original nao tem
-    // Saida (secao OUTPUT do painel): VOLUME principal, VOLUME do PHONES
-    // (so do jack de fone no original; aqui nao afeta a saida principal
-    // renderizada -- ver nota junto a kA440Level), switches MAIN OUTPUT
-    // e POWER e o tom de referencia A-440. O ganho efetivo da saida
-    // principal sai de outputGain().
+    // Saida (secao OUTPUT do painel): VOLUME principal, REVERB de mola
+    // (knob que era o VOLUME do PHONES decorativo; ciclo 5), switches
+    // MAIN OUTPUT e POWER e o tom de referencia A-440. O ganho efetivo
+    // da saida principal sai de outputGain().
     double volume = 0.8;            // VOLUME principal (MAIN OUTPUT)
-    double volumePhones = 0.8;      // VOLUME do PHONES (sem efeito na saida principal)
+    double reverbMix = 0.0;         // REVERB (spring): 0 = bypass exato
+    double volumePhones = 0.8;      // LEGADO ignorado (ver nota no topo)
     bool mainOn = true;             // switch MAIN OUTPUT
     bool powerOn = true;            // switch POWER
     bool a440On = false;            // switch A-440
@@ -173,11 +171,8 @@ struct Params {
 // Ganho unico do caminho de saida PRINCIPAL: vale para o audio das
 // vozes E para o A-440. POWER ou MAIN OUTPUT desligado = silencio total
 // (inclusive o tom de referencia); senao, so o VOLUME principal.
-// p.volumePhones e deliberadamente ignorado aqui: no original ele
-// atenua apenas o jack de fone, que o plugin nao renderiza como saida
-// separada. Nao reintroduzir como atenuador em serie (era o defeito
-// apontado pelo juiz 3 no ciclo 3: phones 1,0 amplificava a saida
-// principal em +25%).
+// p.volumePhones (legado) e p.reverbMix nao entram aqui: o reverb e
+// retorno em paralelo depois deste ganho, nao atenuador em serie.
 inline double outputGain(const Params& p) {
     if (!p.powerOn || !p.mainOn) return 0.0;
     return clampd(p.volume, 0.0, 1.0);
@@ -405,6 +400,150 @@ struct Voice {
     bool isActive() const { return ampEnv.isActive(); }
 };
 
+// ---------------------------------------------------------------- reverb
+// Tanque de molas (spring) tipo amplificador Fender (ciclo 5): 3 molas
+// em paralelo com tempos de ida diferentes, cada uma um laco de atraso
+// com realimentacao, amortecimento passa-baixas no laco (brilho que
+// escurece a cada reflexao) e uma cadeia de allpasses dispersivos em
+// serie DENTRO do laco -- e a dispersao que faz o "drip"/chirp metalico:
+// o atraso de grupo dos allpasses (g > 0) e maior nos graves, entao num
+// transiente os agudos chegam primeiro e os graves depois (chirp
+// descendente), e cada reflexao atravessa a cadeia de novo, espalhando
+// mais. Entrada condicionada como o tanque real (passa-altas ~160 Hz,
+// passa-baixas ~5,2 kHz: o tanque nao reproduz nem sub nem brilho de
+// estudio). Decay medio: RT60 alvo ~1,9-2,5 s por mola (ganho de laco
+// calculado do tempo de ida e volta real, em qualquer sample rate).
+// Sem alocacao no process: buffers nascem no prepare(). Estabilidade:
+// |fb| < 1, allpass tem magnitude 1 e o passa-baixas so atenua, logo o
+// laco e contrativo em qualquer frequencia; estados minusculos sao
+// zerados (sem denormal) e qualquer nao-finito limpa a mola.
+class SpringReverb {
+public:
+    void prepare(double sampleRate) {
+        sr = sampleRate;
+        // Condicionamento de entrada (1 polo cada).
+        inHpCoeff = std::exp(-2.0 * kPi * 160.0 / sr);
+        inLpCoeff = 1.0 - std::exp(-2.0 * kPi * 5200.0 / sr);
+        // Molas: tempos de ida incommensuraveis (sem eco harmonico),
+        // RT60 e peso proprios. Atrasos dos allpasses dispersivos em
+        // ms, diferentes por mola/estagio (dispersao nao periodica).
+        struct Spec { double delayMs, rt60, weight, inGain;
+                      std::array<double, 5> apMs; double apG; double dampHz; };
+        static const Spec specs[kSprings] = {
+            {31.7, 2.45, 1.00, 1.00, {{0.61, 0.43, 0.29, 0.19, 0.11}}, 0.62, 3900.0},
+            {39.3, 2.15, 0.85, 0.90, {{0.53, 0.37, 0.23, 0.17, 0.09}}, 0.58, 3500.0},
+            {47.9, 1.85, 0.70, 0.80, {{0.71, 0.47, 0.31, 0.13, 0.07}}, 0.66, 3100.0},
+        };
+        double weightSum = 0.0;
+        for (int i = 0; i < kSprings; ++i) {
+            Spring& s = springs[(size_t)i];
+            const Spec& sp = specs[i];
+            int delaySamples = std::max(16, (int)std::lround(sp.delayMs * 0.001 * sr));
+            s.line.assign((size_t)delaySamples, 0.0);
+            s.pos = 0;
+            s.weight = sp.weight;
+            s.inGain = sp.inGain;
+            weightSum += sp.weight;
+            s.dampCoeff = 1.0 - std::exp(-2.0 * kPi * sp.dampHz / sr);
+            double apGroupMs = 0.0;  // atraso de grupo medio da cadeia
+            for (int a = 0; a < 5; ++a) {
+                int d = std::max(2, (int)std::lround(sp.apMs[(size_t)a] * 0.001 * sr));
+                s.aps[(size_t)a].buf.assign((size_t)d, 0.0);
+                s.aps[(size_t)a].pos = 0;
+                // g varia um pouco por estagio: dispersao menos regular.
+                s.aps[(size_t)a].g = sp.apG - 0.03 * a;
+                apGroupMs += sp.apMs[(size_t)a];
+            }
+            // Ganho do laco p/ o RT60 alvo: fb^(RT60/Tvolta) = 1e-3.
+            double roundTripSec = (sp.delayMs + apGroupMs) * 0.001;
+            s.fb = std::pow(10.0, -3.0 * roundTripSec / sp.rt60);
+        }
+        outNorm = 1.0 / weightSum;
+        reset();
+    }
+
+    void reset() {
+        for (auto& s : springs) {
+            std::fill(s.line.begin(), s.line.end(), 0.0);
+            s.pos = 0;
+            s.dampState = 0.0;
+            for (auto& ap : s.aps) {
+                std::fill(ap.buf.begin(), ap.buf.end(), 0.0);
+                ap.pos = 0;
+            }
+        }
+        inHpX = inHpY = inLpState = 0.0;
+    }
+
+    // Uma amostra: entra o sinal seco (pos-volume), sai so o molhado
+    // (sem o seco; quem mistura e o motor). Nivel calibrado p/ o ganho
+    // de mix do motor (kReverbMaxWetGain): ver docs/ciclo5-reverb.md.
+    double process(double in) {
+        if (!std::isfinite(in)) in = 0.0;
+        // Transdutor de entrada: banda do tanque.
+        double hp = inHpCoeff * (inHpY + in - inHpX);
+        inHpX = in; inHpY = hp;
+        inLpState += inLpCoeff * (hp - inLpState);
+        double drive = inLpState;
+        if (!std::isfinite(drive)) { reset(); return 0.0; }
+
+        double wet = 0.0;
+        for (auto& s : springs) {
+            double delayed = s.line[(size_t)s.pos];
+            // Amortecimento: cada reflexao volta mais escura.
+            s.dampState += s.dampCoeff * (delayed - s.dampState);
+            double dispersed = s.dampState;
+            for (auto& ap : s.aps) dispersed = ap.process(dispersed);
+            double write = s.inGain * drive + s.fb * dispersed;
+            if (!std::isfinite(write)) write = 0.0;
+            if (std::abs(write) < 1e-15) write = 0.0;  // sem denormal
+            s.line[(size_t)s.pos] = write;
+            s.pos = (s.pos + 1) % (int)s.line.size();
+            // Saida pos-dispersao: ja a primeira chegada tem o chirp.
+            wet += s.weight * dispersed;
+        }
+        wet *= outNorm;
+        return std::isfinite(wet) ? wet : 0.0;
+    }
+
+private:
+    static constexpr int kSprings = 3;
+    struct Allpass {
+        std::vector<double> buf;
+        int pos = 0;
+        double g = 0.6;
+        // Schroeder: w = x + g*w[n-D]; y = w[n-D] - g*w. |H| = 1.
+        double process(double x) {
+            double wd = buf[(size_t)pos];
+            double w = x + g * wd;
+            if (std::abs(w) < 1e-15) w = 0.0;
+            buf[(size_t)pos] = w;
+            pos = (pos + 1) % (int)buf.size();
+            return wd - g * w;
+        }
+    };
+    struct Spring {
+        std::vector<double> line;
+        int pos = 0;
+        std::array<Allpass, 5> aps;
+        double fb = 0.85, weight = 1.0, inGain = 1.0;
+        double dampCoeff = 0.4, dampState = 0.0;
+    };
+    std::array<Spring, kSprings> springs;
+    double sr = 48000.0;
+    double inHpCoeff = 0.98, inLpCoeff = 0.5;
+    double inHpX = 0.0, inHpY = 0.0, inLpState = 0.0;
+    double outNorm = 0.4;
+};
+
+// Ganho maximo do retorno molhado (mix = 1) e curva do knob: mistura
+// em paralelo (o seco nunca abaixa, como o pot REVERB do Fender, que e
+// nivel de retorno) com taper ~audio: wet = kReverbMaxWetGain *
+// mix^1,5. Calibrado por medicao (docs/ciclo5-reverb.md): no maximo o
+// molhado sustentado fica abaixo do seco (nao lava o timbre) e a cauda
+// pos note-off e claramente audivel.
+constexpr double kReverbMaxWetGain = 0.62;
+
 // ---------------------------------------------------------------- motor
 // Mono: 1 voz, prioridade da nota mais grave + single trigger (o original).
 // Poly: ate 8 vozes independentes (acordes), roubo da voz mais antiga.
@@ -443,6 +582,11 @@ public:
         double srRatio = sr / 48000.0;
         noiseWhiteComp = std::pow(srRatio, 0.68);
         noisePinkComp = std::pow(srRatio, 0.062);
+        // Reverb de mola: buffers/coeficientes p/ este sample rate
+        // (atrasos em ms e RT60 constantes entre 44,1 e 192 kHz) e
+        // suavizacao do knob REVERB (tau ~20 ms, sem zipper).
+        reverb.prepare(sr);
+        reverbMixCoeff = 1.0 - std::exp(-1.0 / (0.020 * sr));
         buildDecimator();
         reset();
     }
@@ -483,6 +627,9 @@ public:
         extVoiceIndex = -1;
         std::fill(firState.begin(), firState.end(), 0.0);
         firPos = 0;
+        reverb.reset();
+        reverbMixSm = 0.0;   // nasce em bypass exato (default 0)
+        reverbGate = 0.0;    // sobe em ~5 ms se POWER/MAIN ligados
     }
 
     void setParams(const Params& p) {
@@ -632,6 +779,7 @@ public:
         extHpX = extHpY = 0.0;
         dcX = dcY = 0.0;
         std::fill(firState.begin(), firState.end(), 0.0);
+        reverb.reset();  // CC120: nem a cauda da mola sobra
     }
 
     // CC121: bend/mod de volta ao centro/zero (a suavizacao faz a rampa)
@@ -658,6 +806,9 @@ public:
     // drive do caminho externo (depois do volume do external input), nao o
     // nivel de saida.
     double overloadLevel() const { return overloadEnv / kOverloadThreshold; }
+
+    // Mix de reverb efetivo (suavizado); 0 exato = tanque em bypass.
+    double currentReverbMix() const { return reverbMixSm; }
 
     double processSample(double extInSample = 0.0) {
         // Entrada externa nao-finita (NaN/Inf de outro plugin/host) vira
@@ -768,8 +919,8 @@ public:
         double gain = outputGain(params);
         double y = 1.25 * modeGain * decimate() * gain;
         // A-440 no caminho de saida principal: mesmo ganho das vozes
-        // (POWER, MAIN OUTPUT e VOLUME principal mandam nele; o VOLUME
-        // do PHONES, nao). Ganho suavizado (tau
+        // (POWER, MAIN OUTPUT e VOLUME principal mandam nele). Ganho
+        // suavizado (tau
         // ~5 ms) p/ o switch nao clicar; a fase corre sempre, como um
         // oscilador de referencia livre atras do switch.
         double a440Target = params.a440On ? kA440Level * gain : 0.0;
@@ -785,11 +936,43 @@ public:
         // DC blocker com fc constante (~12 Hz; polo calculado no prepare).
         double dc = y - dcX + dcPole * dcY;
         dcX = y; dcY = dc;
-        // Teto final suave DEPOIS do DC blocker: o diferenciador dele
-        // podia passar de 1,0 (1,118 medido com feedback maximo) mesmo
-        // com o teto de 0,9 antes. Identidade ate 0,9 (carater intacto),
-        // assintota em 0,99.
+
+        // REVERB de mola (ciclo 5), em paralelo na saida principal:
+        // entra o seco pos-volume/pos-DC-blocker (girar o VOLUME manda
+        // no envio; o A-440 tambem excita o tanque se o knob estiver
+        // aberto) e o retorno soma sem abaixar o seco, como o pot de
+        // retorno do Fender. A tomada de feedback (acima) e do seco,
+        // ANTES do reverb: o laco external nao inclui a mola, entao
+        // feedback maximo + reverb maximo nao realimenta a cauda.
+        // POWER/MAIN OUTPUT desligados fecham tambem o retorno (gate
+        // suavizado ~5 ms): silencio total, inclusive a cauda.
+        // Mix 0 = bypass real: o tanque nem e processado e a saida e a
+        // mesma amostra a amostra de antes do ciclo 5 (presets/estado
+        // antigos identicos). Ao fechar o knob ate 0, o retorno some
+        // com a suavizacao e o tanque e limpo (proxima abertura comeca
+        // de tanque vazio, sem cauda congelada).
+        double mixTarget = clampd(params.reverbMix, 0.0, 1.0);
+        if (!std::isfinite(mixTarget)) mixTarget = 0.0;
+        reverbMixSm += (mixTarget - reverbMixSm) * reverbMixCoeff;
+        if (mixTarget == 0.0 && reverbMixSm < 1e-4) {
+            if (reverbMixSm != 0.0) reverb.reset();
+            reverbMixSm = 0.0;
+        }
+        double gateTarget = (params.powerOn && params.mainOn) ? 1.0 : 0.0;
+        reverbGate += (gateTarget - reverbGate)
+                    * (1.0 - std::exp(-1.0 / (0.005 * sr)));
         double out = dc;
+        if (reverbMixSm > 0.0) {
+            double wet = reverb.process(dc);
+            double wetGain = kReverbMaxWetGain
+                           * std::pow(reverbMixSm, 1.5) * reverbGate;
+            out = dc + wetGain * wet;
+        }
+        // Teto final suave DEPOIS do DC blocker (e do retorno do
+        // reverb): o diferenciador dele podia passar de 1,0 (1,118
+        // medido com feedback maximo) mesmo com o teto de 0,9 antes.
+        // Identidade ate 0,9 (carater intacto), assintota em 0,99 --
+        // o teto existente vale tambem com reverb no maximo.
         double mag = std::abs(out);
         if (mag > 0.9)
             out = std::copysign(0.9 + 0.09 * std::tanh((mag - 0.9) / 0.09), out);
@@ -1066,6 +1249,10 @@ private:
     int extVoiceIndex = -1;       // voz que recebe o external input
     double dcX = 0.0, dcY = 0.0;
     double a440Phase = 0.0, a440Gain = 0.0;  // tom de referencia (saida)
+    SpringReverb reverb;                  // tanque de molas (ciclo 5)
+    double reverbMixSm = 0.0;             // mix suavizado (0 = bypass)
+    double reverbMixCoeff = 0.001;        // tau ~20 ms (prepare recalcula)
+    double reverbGate = 0.0;              // POWER/MAIN sobre o retorno
     std::vector<double> fir, firState;
     int firPos = 0;
     uint32_t rngState = 0x9E3779B9u;

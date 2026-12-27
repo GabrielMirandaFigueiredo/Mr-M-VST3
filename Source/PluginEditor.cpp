@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "BinaryData.h"
 
 #include <mutex>
 #include <thread>
@@ -57,285 +58,16 @@ float valueNoise(float x, float y, int seed) {
     float c = latticeHash(ix, iy + 1, seed), d = latticeHash(ix + 1, iy + 1, seed);
     return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
 }
-float fbmNoise(float x, float y, int seed, int octaves) {
-    float sum = 0.0f, amp = 0.5f, freq = 1.0f, norm = 0.0f;
-    for (int i = 0; i < octaves; ++i) {
-        sum += amp * valueNoise(x * freq, y * freq, seed + i * 101);
-        norm += amp; amp *= 0.55f; freq *= 2.03f;
-    }
-    return sum / norm;
-}
 float clamp01(float v) { return jlimit(0.0f, 1.0f, v); }
 
-// Textura de nogueira gerada por pixel e cacheada (ciclo 3, juizes 2/3:
-// fim do laminado laranja uniforme e dos poros "tracinhos salpicados").
-// Variacao tonal AMPLA e irregular ao longo do comprimento (zonas
-// marrom-escuras, avermelhadas, cinzentas e claras), veio longo
-// descontinuo com direcao (streaks alongados + bandas ondulantes que
-// fundem/somem) e poros pequenos agrupados nas linhas de veio escuro,
-// nunca salpicados por igual. Mediana na faixa do dossie (~#AD6F38).
-Image woodTexture(int w, int h, bool vertical, int seed) {
-    static std::map<long long, Image> cache;
-    long long key = ((long long)seed << 42) | ((long long)w << 21) | (long long)h
-                    | (vertical ? (1LL << 41) : 0);
-    auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
-
-    Image img(Image::ARGB, w, h, false);
-    Image::BitmapData bmp(img, Image::BitmapData::writeOnly);
-    const float W = (float)(vertical ? w : h);   // atraves do veio
-    const float warpScale = jlimit(0.35f, 1.0f, W / 90.0f);
-    // Ciclo 4 (juiz 3): nogueira walnut mais ESCURA e FRIA que a do
-    // ciclo 3 (mediana #B0743D lia clara/laranja a 100%). Paleta
-    // dessaturada, B/R mais alto (menos laranja): mediana alvo
-    // ~#86562F, extremos marrom-cafe a castanho acetinado.
-    // v0.7.1 (mockup): nogueira quente e rica, mediana ~#96602F com
-    // reflexo acetinado -- nao o marrom frio/apagado do ciclo 4.
-    static const float stops[5][4] = {
-        {0.00f, 62, 38, 20}, {0.28f, 98, 60, 32}, {0.52f, 142, 90, 48},
-        {0.74f, 176, 118, 66}, {1.00f, 208, 152, 96}};
-    for (int y = 0; y < h; ++y) {
-        auto* row = bmp.getLinePointer(y);
-        for (int x = 0; x < w; ++x) {
-            float u = (float)(vertical ? y : x);  // ao longo do veio
-            float v = (float)(vertical ? x : y);  // atraves
-            // Ciclo 4: anisotropia bem menor (o ciclo 3 esticava o ruido
-            // 150x6,5 e lia "motion-blur"/laminado a 100%). Veio longo
-            // mas DESCONTINUO: streak curto, figura que funde/some,
-            // frequencia de banda modulada pelo ruido (sem periodo
-            // mensuravel) e variacao transversal que quebra o esticado.
-            float broad = fbmNoise(u / 260.0f, v / 58.0f, seed, 3);
-            float streak = fbmNoise(u / 64.0f, v / 5.2f, seed + 5, 4);
-            float fine = fbmNoise(u / 17.0f, v / 2.3f, seed + 9, 3);
-            float cross = fbmNoise(u / 13.0f, v / 26.0f, seed + 43, 2);
-            float warp = ((fbmNoise(u / 170.0f, v / 30.0f, seed + 13, 3) - 0.5f) * 18.0f
-                        + (fbmNoise(u / 44.0f, v / 9.0f, seed + 17, 2) - 0.5f) * 5.0f)
-                         * warpScale;
-            float gv = v + warp;
-            float bandFreq = 0.26f + 0.22f * fbmNoise(u / 420.0f, v / 130.0f, seed + 47, 2);
-            float band = 0.5f + 0.5f * std::sin(gv * bandFreq
-                         + 4.2f * fbmNoise(u / 190.0f, v / 55.0f, seed + 21, 3)
-                         + 1.1f * std::sin(gv * 0.071f + (float)seed));
-            float band2 = 0.5f + 0.5f * std::sin(gv * 0.11f
-                         + 4.0f * fbmNoise(u / 300.0f, v / 80.0f, seed + 25, 2));
-            // Figura "catedral" rara: cristas do ruido alongado viram
-            // linhas de veio que nascem, correm um trecho e somem.
-            float ridge = 1.0f - std::abs(2.0f * fbmNoise(u / 95.0f, v / 4.2f, seed + 49, 3) - 1.0f);
-            float t = clamp01((0.46f * broad + 0.22f * streak + 0.09f * fine
-                               + 0.06f * cross + 0.09f * (1.0f - band)
-                               + 0.09f * band2 - 0.07f) / 0.80f);
-            float rgb[3];
-            int si = 0;
-            while (si < 3 && t > stops[si + 1][0]) ++si;
-            float sf = (t - stops[si][0]) / (stops[si + 1][0] - stops[si][0]);
-            for (int c = 0; c < 3; ++c)
-                rgb[c] = stops[si][1 + c] + (stops[si + 1][1 + c] - stops[si][1 + c]) * sf;
-            // Matiz: trechos avermelhados x trechos cinzentos (dessaturados).
-            float hue = fbmNoise(u / 430.0f, v / 110.0f, seed + 31, 2) - 0.5f;
-            rgb[0] += hue * 18.0f; rgb[1] += hue * 4.0f; rgb[2] -= hue * 10.0f;
-            float desat = jlimit(0.0f, 0.38f,
-                                 (fbmNoise(u / 260.0f + 9.0f, v / 70.0f, seed + 37, 2) - 0.50f) * 1.5f);
-            float lum = (rgb[0] + rgb[1] + rgb[2]) / 3.0f;
-            for (int c = 0; c < 3; ++c) rgb[c] = rgb[c] * (1.0f - desat) + lum * desat;
-            // Linhas de veio escuras, finas e descontinuas (bandas +
-            // cristas), nunca retas nem periodicas.
-            float line = clamp01((band - 0.86f) / 0.14f)
-                       * clamp01((fbmNoise(u / 80.0f, v / 5.0f, seed + 41, 2) - 0.36f) * 2.2f);
-            float ridgeLine = clamp01((ridge - 0.90f) / 0.10f)
-                       * clamp01((fbmNoise(u / 130.0f, v / 16.0f, seed + 57, 2) - 0.34f) * 2.0f);
-            float factor = 1.0f - 0.17f * line - 0.15f * ridgeLine;
-            // Poros SEM grade: campo de ruido alongado limiarizado --
-            // manchas curtas irregulares agrupadas onde o veio e escuro,
-            // sem fileiras (o ciclo 3 usava celulas 9x3 e lia tracinhos
-            // em fileira a 300%). Comprimento/espacamento variam com o
-            // proprio ruido; alfa baixo, borda difusa.
-            float cluster = clamp01((0.62f - streak) * 2.4f);
-            float poreField = fbmNoise(u / 10.0f, v / 1.55f, seed + 51, 2);
-            float pore = clamp01((poreField - 0.66f) / 0.13f);
-            pore *= pore;
-            factor *= 1.0f - 0.13f * pore * (0.30f + 0.70f * cluster);
-            float poreField2 = fbmNoise(u / 5.0f + 31.0f, v / 1.1f, seed + 59, 2);
-            float pore2 = clamp01((poreField2 - 0.72f) / 0.11f);
-            factor *= 1.0f - 0.09f * pore2 * pore2 * cluster;
-            // Grao transversal minimo: quebra qualquer leitura de
-            // textura esticada na horizontal.
-            factor *= 0.985f + 0.03f * fbmNoise(u / 3.2f, v / 3.2f, seed + 61, 2);
-            if (!vertical) factor *= 1.015f - 0.05f * (v / W);
-            auto* px = row + x * bmp.pixelStride;
-            ((PixelARGB*)px)->setARGB(255,
-                (uint8)jlimit(0, 255, (int)std::round(rgb[0] * factor)),
-                (uint8)jlimit(0, 255, (int)std::round(rgb[1] * factor)),
-                (uint8)jlimit(0, 255, (int)std::round(rgb[2] * factor)));
-        }
-    }
-    cache[key] = img;
-    return img;
+// Smoothstep entre a (0) e b (1), em qualquer ordem (jack PHONES).
+float smooth01(float a, float b, float v) {
+    float t = clamp01((v - a) / (b - a));
+    return t * t * (3.0f - 2.0f * t);
 }
 
-// Textura do painel grafite (ciclo 3: sem "lixa uniforme"): casca de
-// laranja multi-escala com manchas largas irregulares e grao fino
-// agrupado, cacheada e deterministica.
-Image panelTexture(int w, int h, int seed, Colour top, Colour bottom) {
-    static std::map<long long, Image> cache;
-    long long key = ((long long)seed << 42) | ((long long)w << 21) | (long long)h;
-    auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
-    Image img(Image::ARGB, w, h, false);
-    Image::BitmapData bmp(img, Image::BitmapData::writeOnly);
-    for (int y = 0; y < h; ++y) {
-        auto* row = bmp.getLinePointer(y);
-        float fy = h > 1 ? (float)y / (float)(h - 1) : 0.0f;
-        for (int x = 0; x < w; ++x) {
-            // Ciclo 4 (juiz 3): SEM gradiente vertical de vinheta (fy
-            // ignorado -- top==bottom nas chamadas) e casca-de-laranja
-            // IRREGULAR: o peel e modulado por manchas (zonas mais lisas
-            // e zonas mais rugosas), nao uniforme. Metal fosco pintado.
-            (void)fy; (void)bottom;
-            float blotch = fbmNoise(x / 110.0f, y / 110.0f, seed, 3) - 0.5f;
-            float mid = fbmNoise(x / 24.0f, y / 24.0f, seed + 3, 2) - 0.5f;
-            float peelZone = fbmNoise(x / 150.0f + 7.0f, y / 150.0f, seed + 19, 2);
-            float peel = valueNoise(x / 3.4f, y / 3.4f, seed + 7) - 0.5f;
-            float grain = valueNoise(x / 1.8f, y / 1.8f, seed + 11) - 0.5f;
-            float warm = fbmNoise(x / 300.0f, y / 180.0f, seed + 15, 2) - 0.5f;
-            float delta = blotch * 11.0f + mid * 6.5f
-                        + peel * (1.6f + 3.6f * peelZone) + grain * 2.2f;
-            float r = top.getRed() + delta + warm * 3.5f;
-            float gch = top.getGreen() + delta;
-            float b = top.getBlue() + delta - warm * 3.5f;
-            ((PixelARGB*)(row + x * bmp.pixelStride))->setARGB(255,
-                (uint8)jlimit(0, 255, (int)std::round(r)),
-                (uint8)jlimit(0, 255, (int)std::round(gch)),
-                (uint8)jlimit(0, 255, (int)std::round(b)));
-        }
-    }
-    cache[key] = img;
-    return img;
-}
-
-// Madeira do gabinete vintage (nogueira acetinada, docs §3.1 + §7.4).
-// Veio horizontal em testeira/faixa/base, VERTICAL nas cheeks, com
-// chanfro/luz de borda (cheeks nao sao tiras planas: luz na aresta
-// externa, sombra na interna). Desgaste bem cuidado e deterministico
-// (docs §4/§7.4): marquinhas de borda, dentinhos nas quinas, area fosca
-// de apoio na faixa; perceptivel a 300%, sem sujeira a 100%.
-void drawWood(Graphics& g, Rectangle<float> r, bool vertical) {
-    const int seed = vertical ? (r.getX() < 100.0f ? 31 : 37)
-                              : (r.getHeight() > 100.0f ? 11
-                                 : (r.getHeight() > 40.0f ? 17 : 23));
-    const float L = vertical ? r.getHeight() : r.getWidth();
-    const float W = vertical ? r.getWidth() : r.getHeight();
-    auto pt = [&](float u, float v) {
-        return vertical ? Point<float>(r.getX() + v, r.getY() + u)
-                        : Point<float>(r.getX() + u, r.getY() + v);
-    };
-    auto rectUV = [&](float u, float v, float du, float dv) {
-        auto q = pt(u, v);
-        return vertical ? Rectangle<float>(q.x, q.y, dv, du)
-                        : Rectangle<float>(q.x, q.y, du, dv);
-    };
-    // setColour() anterior deixa a opacidade do Graphics no alfa da cor;
-    // sem resetar, a textura entraria translucida (cheeks a 12%).
-    g.setOpacity(1.0f);
-    g.drawImage(woodTexture((int)r.getWidth(), (int)r.getHeight(), vertical, seed),
-                r, RectanglePlacement::stretchToFit);
-
-    Graphics::ScopedSaveState save(g);
-    g.reduceClipRegion(r.toNearestInt());
-
-    // Brilho acetinado difuso e largo (satin, nao glossy) + area mais
-    // fosca de apoio a esquerda da plaqueta (so na faixa larga).
-    {
-        auto a = pt(0, W * 0.10f), bq = pt(0, W * 0.55f);
-        ColourGradient sheen(Colours::white.withAlpha(0.032f), a.x, a.y,
-                             Colours::white.withAlpha(0.0f), bq.x, bq.y, false);
-        g.setGradientFill(sheen);
-        g.fillRect(r);
-    }
-    if (W > 60.0f && !vertical) {
-        auto c0 = pt(L * 0.62f, W * 0.5f);
-        ColourGradient dull(Colour(0xffe8dcc8).withAlpha(0.09f), c0.x, c0.y,
-                            Colour(0xffe8dcc8).withAlpha(0.0f), c0.x + 190.0f, c0.y, true);
-        g.setGradientFill(dull);
-        g.fillRect(r);
-    }
-
-    // Desgaste de borda: marquinhas claras concentradas em bordas/cantos,
-    // seguindo o veio em angulo raso.
-    for (int i = 0; i < 8; ++i) {
-        float u, v;
-        if (vertical) {
-            u = (i % 2 == 0) ? noise1(seed + 900 + i) * 110.0f
-                             : L - noise1(seed + 900 + i) * 110.0f;
-            v = 3.0f + noise1(seed + 910 + i) * (W - 6.0f);
-        } else {
-            bool topEdge = noise1(seed + 900 + i) > 0.45f;
-            float cornerBias = noise1(seed + 910 + i);
-            u = cornerBias < 0.35f ? noise1(seed + 920 + i) * L * 0.16f
-              : cornerBias > 0.75f ? L - noise1(seed + 920 + i) * L * 0.20f
-                                   : noise1(seed + 920 + i) * L;
-            v = topEdge ? 2.0f + noise1(seed + 930 + i) * 7.0f
-                        : W - 2.0f - noise1(seed + 930 + i) * 7.0f;
-        }
-        float len = 4.0f + 13.0f * noise1(seed + 940 + i);
-        float dv = (noise1(seed + 950 + i) - 0.5f) * 3.0f;
-        g.setColour(Colour(0xffe8c898).withAlpha(0.13f + 0.09f * noise1(seed + 960 + i)));
-        g.drawLine({pt(u, v), pt(u + len, v + dv)}, 0.9f);
-    }
-    // Dentinhos escuros pequenos nas quinas.
-    for (int i = 0; i < 3; ++i) {
-        float u = (i == 0 ? 8.0f + noise1(seed + 970) * 30.0f
-                 : i == 1 ? L - 10.0f - noise1(seed + 971) * 34.0f
-                          : L * (0.3f + 0.4f * noise1(seed + 972)));
-        float v = W - 3.5f - noise1(seed + 980 + i) * 3.0f;
-        if (vertical) { u = L - 5.0f - noise1(seed + 980 + i) * 26.0f; v = 4.0f + noise1(seed + 970 + i) * (W - 10.0f); }
-        g.setColour(Colour(0xff4a2c12).withAlpha(0.32f));
-        auto q = pt(u, v);
-        g.fillEllipse(q.x - 1.8f, q.y - 1.1f, 3.6f, 2.2f);
-        g.setColour(Colour(0xffe8c898).withAlpha(0.18f));
-        g.fillRect(rectUV(u - 1.6f, v + 1.2f, 3.2f, 0.8f));
-    }
-
-    // Chanfro: gradiente de luz na aresta externa/superior fundindo para
-    // sombra na aresta interna/inferior (volume, nao tira plana).
-    if (vertical) {
-        // Ciclo 4: cheek com ESPESSURA legivel (juiz 3: tira chapada de
-        // 26 px). Tres planos: face lateral externa escura (~5 px, e a
-        // lateral do gabinete), face frontal, e chanfro interno em
-        // sombra projetando sobre o painel/teclas. Luz de cima-esquerda.
-        bool left = r.getX() < 100.0f;
-        float x0 = left ? r.getX() : r.getRight();   // aresta externa
-        float x1 = left ? r.getRight() : r.getX();   // aresta interna
-        ColourGradient chamfer(Colours::black.withAlpha(0.34f), x0, r.getY(),
-                               Colours::black.withAlpha(0.46f), x1, r.getY(), false);
-        chamfer.addColour(0.19, Colours::black.withAlpha(0.30f));
-        chamfer.addColour(0.24, Colour(0xffe8c288).withAlpha(left ? 0.16f : 0.07f));
-        chamfer.addColour(0.34, Colour(0xffe8c288).withAlpha(0.0f));
-        chamfer.addColour(0.78, Colours::black.withAlpha(0.0f));
-        chamfer.addColour(0.93, Colours::black.withAlpha(0.30f));
-        g.setGradientFill(chamfer);
-        g.fillRect(r);
-        // Fio de luz na quina entre face lateral e frontal.
-        g.setColour(Colour(0xffe8c288).withAlpha(left ? 0.30f : 0.18f));
-        g.fillRect(left ? r.getX() + 5.0f : r.getRight() - 6.0f, r.getY(), 1.0f, r.getHeight());
-        // Sombra da aresta interna sobre a madeira (o cast sobre o
-        // painel/teclas e desenhado no paint, apos as cheeks).
-        g.setColour(Colours::black.withAlpha(0.42f));
-        g.fillRect(left ? r.getRight() - 1.4f : r.getX(), r.getY(), 1.4f, r.getHeight());
-    } else {
-        ColourGradient chamfer(Colours::white.withAlpha(0.09f), r.getX(), r.getY(),
-                               Colours::black.withAlpha(0.30f), r.getX(), r.getBottom(), false);
-        chamfer.addColour(0.16, Colours::white.withAlpha(0.0f));
-        chamfer.addColour(0.82, Colours::black.withAlpha(0.0f));
-        g.setGradientFill(chamfer);
-        g.fillRect(r);
-        g.setColour(Colour(0xffe8c288).withAlpha(0.18f));
-        g.fillRect(r.getX(), r.getY(), r.getWidth(), 1.0f);
-        g.setColour(Colours::black.withAlpha(0.36f));
-        g.fillRect(r.getX(), r.getBottom() - 1.4f, r.getWidth(), 1.4f);
-    }
-    g.setColour(Colours::black.withAlpha(0.18f));
-    g.drawRect(r, 1.0f);
-}
+// (Ciclo 3: madeira procedural da barra removida -- a barra usa o
+// gradiente radial do estudio novo; gabinete/teclado vem do fundo.)
 
 // Serigrafia vintage (ciclo 4, juiz 3: sans generica grande/espacada
 // lia "UI desenhada"). A serigrafia original e grotesca tipo
@@ -375,491 +107,82 @@ Path arcPath(Point<float> centre, float r, float a0, float a1) {
     return path;
 }
 
-// Tampa de aluminio torneado/escovado radial ("spun aluminium"), ciclo 3:
-// PRATA BRILHANTE vintage, nao o cone "fatia de pizza" cinza-azulado dos
-// ciclos 1-2 (juizes 2/3: apice pontual no centro, setor claro triangular,
-// mediana ~105-110 contra o prata claro das fotos). Desenho por pixel,
-// cacheado e deterministico (mesma tecnica da madeira/painel do agente 3),
-// com tres decisoes que matam o defeito:
-//  1. SEM APICE: a variacao angular e multiplicada por um peso que nasce
-//     em zero no centro e so chega a 1 a ~60% do raio -- o centro e um
-//     plato suave, nenhum setor converge para um ponto.
-//  2. BRILHO ESPECULAR SUAVE E LARGO: lobulo angular amplo (expoente
-//     ~1,1, nao fatia estreita) + mancha gaussiana larga deslocada para
-//     a luz; o lado oposto fica em prata medio (~135), nunca cinza escuro.
-//  3. MATIZ NEUTRO: R>=G>=B por 0-4 niveis (prata levemente quente de
-//     vintage), nunca azul-acinzentado. Mediana alvo ~165-175 contra o
-//     painel grafite opaco (~#3D4044) e abaixo do branco das teclas.
-// Direcao/ganho/base/mancha/arranhoes variam por knob (semente fixa do
-// id) -- sem tampas-clone, mas a luz continua vindo do alto-esquerda.
-// Desgaste equilibrado (docs §4/§7.4): tarnish difuso, arcos concentricos
-// curtos e quebrados, perda de brilho desigual; perceptivel a 300%,
-// invisivel a 100%. Convencao: angulo 0 = 12h, horario positivo.
-float smooth01(float a, float b, float v) {
-    float t = clamp01((v - a) / (b - a));
-    return t * t * (3.0f - 2.0f * t);
+
+// ------------------------------------------------------------------
+// Assets 3D embutidos (BinaryData): fundo renderizado (Otto/Luzia) +
+// filmstrips/sprites (Vera), contrato em docs/3d-agente-2-vera.md.
+// Carregados uma unica vez (static) e reutilizados em todos os
+// repaints; o desenho e drawImage de sub-retangulo com escala -- sem
+// textura procedural por repaint. A cena do fundo e 1280x824 (abaixo
+// da barra de 36); o painel logico 1280x760 entra escalado a 0,925 em
+// (48,70) do canvas, o que mapeia painel/teclado/fendas/plaqueta do
+// fundo exatamente sobre as posicoes logicas existentes (conferido:
+// painel logico (26,48)-(1254,360) -> cena (72,78)-(1208,367)).
+struct PanelAssets {
+    Image fundo;
+    // [continuo/seletor/frequency][variante A/B] (ciclo 3 da Vera:
+    // duas variantes por tipo p/ quebrar o clone entre vizinhos).
+    Image knob[3][2];
+    Image rocker[4][2];  // [laranja/azul/branco/preto][h/v]
+    Image roda, ledOverload, ledPower;
+    Image modeBotao;  // ciclo 4: 2 quadros 180x84 (apagado/aceso)
+};
+
+// Ciclo 2 dos sprites (Vera): a sombra ja nasce com alpha 0 na borda
+// do quadro (medido: media e pico 0), entao a janela eliptica que o
+// ciclo 1 aplicava na carga dos knobs saiu -- ela so comeria sombra
+// legitima dos sprites novos.
+
+const PanelAssets& panelAssets() {
+    static const PanelAssets assets = [] {
+        PanelAssets a;
+        auto load = [](const char* data, int size) {
+            return ImageCache::getFromMemory(data, (size_t)size);
+        };
+        a.fundo = load(BinaryData::fundo_jpg, BinaryData::fundo_jpgSize);
+        a.knob[0][0] = load(BinaryData::knob_continuo_png,
+                            BinaryData::knob_continuo_pngSize);
+        a.knob[0][1] = load(BinaryData::knob_continuo_b_png,
+                            BinaryData::knob_continuo_b_pngSize);
+        a.knob[1][0] = load(BinaryData::knob_seletor_png,
+                            BinaryData::knob_seletor_pngSize);
+        a.knob[1][1] = load(BinaryData::knob_seletor_b_png,
+                            BinaryData::knob_seletor_b_pngSize);
+        a.knob[2][0] = load(BinaryData::knob_frequency_png,
+                            BinaryData::knob_frequency_pngSize);
+        a.knob[2][1] = load(BinaryData::knob_frequency_b_png,
+                            BinaryData::knob_frequency_b_pngSize);
+        a.rocker[0][0] = load(BinaryData::rocker_laranja_h_png, BinaryData::rocker_laranja_h_pngSize);
+        a.rocker[0][1] = load(BinaryData::rocker_laranja_v_png, BinaryData::rocker_laranja_v_pngSize);
+        a.rocker[1][0] = load(BinaryData::rocker_azul_h_png, BinaryData::rocker_azul_h_pngSize);
+        a.rocker[1][1] = load(BinaryData::rocker_azul_v_png, BinaryData::rocker_azul_v_pngSize);
+        a.rocker[2][0] = load(BinaryData::rocker_branco_h_png, BinaryData::rocker_branco_h_pngSize);
+        a.rocker[2][1] = load(BinaryData::rocker_branco_v_png, BinaryData::rocker_branco_v_pngSize);
+        a.rocker[3][0] = load(BinaryData::rocker_preto_h_png, BinaryData::rocker_preto_h_pngSize);
+        a.rocker[3][1] = load(BinaryData::rocker_preto_v_png, BinaryData::rocker_preto_v_pngSize);
+        a.roda = load(BinaryData::roda_png, BinaryData::roda_pngSize);
+        a.modeBotao = load(BinaryData::mode_botao_png, BinaryData::mode_botao_pngSize);
+        a.ledOverload = load(BinaryData::led_overload_png, BinaryData::led_overload_pngSize);
+        a.ledPower = load(BinaryData::led_power_png, BinaryData::led_power_pngSize);
+        return a;
+    }();
+    return assets;
 }
 
-Image aluminiumCapTexture(float capR, int seed) {
-    // Ciclo 4 (juiz 3: "domo branco de perola", centro 205, maximo 241
-    // acima da tecla branca, sem escovado radial nem cone torneado).
-    // Modelo de aluminio girado no torno ("spun"): cone raso com plato
-    // central pequeno; a reflexao e ANISOTROPICA -- lobulo claro em
-    // cunha voltado para a luz + lobulo secundario oposto (termo
-    // quadrupolar cos2), quadrantes laterais em prata medio-escuro,
-    // nunca mancha gaussiana de domo polido. Textura = estrias radiais
-    // finas (linhas do escovado seguindo o raio, amplitude maior onde
-    // o cone reflete) cruzadas com sulcos concentricos do torneamento,
-    // ambos irregulares por ruido -- a assinatura do metal a 300-400%.
-    // Luminancia: centro ~140, pico ~210-215, sempre abaixo da tecla
-    // branca (#E8E5DC); mediana ~135-145 contra o painel grafite.
-    const int ss = 4;  // supersampling: estrias/sulcos sem serrilha
-    const int size = jmax(8, (int)std::round(capR * 2.0f * (float)ss));
-    static std::map<long long, Image> cache;
-    long long key = ((long long)seed << 10) | (long long)size;
-    auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
-
-    const float lightDir = -0.85f + (rnd01(seed, 35) - 0.5f) * 0.12f;
-    const float baseLum = 0.60f + 0.022f * rnd01(seed, 37);  // prata vivo (mockup)
-    const float warm = 3.0f * rnd01(seed, 38);  // niveis, so quente/neutro
-    const float striaePhase = rnd01(seed, 43) * 40.0f;
-    const int nseed = seed % 997;
-    const float ox = (rnd01(seed, 41) - 0.5f) * 3.0f;
-    const float oy = (rnd01(seed, 42) - 0.5f) * 3.0f;
-    // Arranhoes circulares: arcos curtos quebrados (nunca anel completo).
-    struct Scratch { float rr, a0, len, amp; };
-    Scratch scratches[4];
-    for (int i = 0; i < 4; ++i)
-        scratches[i] = {0.32f + 0.58f * rnd01(seed, 50 + i),
-                        rnd01(seed, 60 + i) * MathConstants<float>::twoPi,
-                        0.35f + 0.85f * rnd01(seed, 70 + i),
-                        (i % 2 ? -1.0f : 1.0f) * (0.020f + 0.020f * rnd01(seed, 80 + i))};
-
-    Image img(Image::ARGB, size, size, false);
-    Image::BitmapData bmp(img, Image::BitmapData::writeOnly);
-    for (int y = 0; y < size; ++y) {
-        auto* row = bmp.getLinePointer(y);
-        for (int x = 0; x < size; ++x) {
-            float nx = ((float)x + 0.5f) / (float)size * 2.0f - 1.0f;
-            float ny = ((float)y + 0.5f) / (float)size * 2.0f - 1.0f;
-            float r = std::sqrt(nx * nx + ny * ny);
-            float alpha = clamp01((1.0f - r) * capR * (float)ss + 0.5f);
-            if (alpha <= 0.0f) {
-                ((PixelARGB*)(row + x * bmp.pixelStride))->setARGB(0, 0, 0, 0);
-                continue;
-            }
-            float ang = std::atan2(nx, -ny);  // 0 = 12h, horario positivo
-            float facing = std::cos(ang - lightDir);
-            float quad = std::cos(2.0f * (ang - lightDir));
-            // Cone torneado: plato central pequeno (r<~0,10), variacao
-            // angular nasce logo fora dele e cresce ate ~55% do raio,
-            // com leve queda rumo ao chanfro da borda.
-            float angW = smooth01(0.03f, 0.22f, r);
-            float radial = (0.78f + 0.22f * smooth01(0.05f, 0.55f, r))
-                           * (1.0f - 0.08f * smooth01(0.80f, 1.0f, r));
-            float lum = baseLum + angW * radial
-                * (0.185f * std::pow(jmax(facing, 0.0f), 2.1f)
-                   - 0.190f * std::pow(jmax(-facing, 0.0f), 1.3f)
-                   + 0.095f * quad);
-            // Especular em cunha radial (nao mancha de domo): estreito
-            // em angulo, alongado no raio, pico a meia-tampa.
-            lum += 0.060f * std::pow(jmax(facing, 0.0f), 6.0f)
-                   * smooth01(0.05f, 0.30f, r)
-                   * (1.0f - smooth01(0.85f, 1.0f, r));
-            // Plato central assenta um pouco mais escuro + covinha do
-            // torno no centro exato.
-            lum -= 0.018f * (1.0f - smooth01(0.0f, 0.16f, r));
-            lum -= 0.030f * std::exp(-(r * r) / 0.0016f);
-            // Chanfro da borda: fio claro so do lado da luz, sombra no
-            // oposto e na aresta (separa a tampa do baquelite).
-            float rim = smooth01(0.90f, 0.985f, r);
-            lum += rim * (0.050f * std::pow(jmax(facing, 0.0f), 2.0f)
-                          - 0.085f * std::pow(jmax(-facing, 0.0f), 1.5f)
-                          - 0.020f);
-            lum -= 0.050f * smooth01(0.975f, 1.0f, r);
-            // Polimento de dedo: manchas onde o escovado some e o metal
-            // clareia de leve; tarnish difuso escurece e aquece.
-            float polish = smooth01(0.55f, 0.85f,
-                fbmNoise(nx * 1.6f - ox, ny * 1.6f + oy, nseed + 21, 3));
-            lum += polish * 0.020f;
-            float tarnish = smooth01(0.58f, 0.80f,
-                fbmNoise(nx * 1.4f - oy, ny * 1.4f + ox, nseed + 7, 3));
-            lum -= tarnish * 0.030f;
-            float blotch = fbmNoise(nx * 1.8f + ox, ny * 1.8f + oy, nseed, 3);
-            lum += (blotch - 0.5f) * 0.020f;
-            // Escovado radial: estrias seguindo o raio (espacamento
-            // ~1,2 px na borda, em qualquer tamanho de tampa), fase e
-            // amplitude irregulares; leem mais onde o cone reflete e
-            // somem no plato e nas manchas polidas.
-            float jitter = fbmNoise(nx * 2.2f + ox, ny * 2.2f + oy, nseed + 13, 2);
-            float striae = std::sin(ang * capR * 4.4f + striaePhase
-                                    + jitter * 3.0f);
-            striae = (striae >= 0.0f ? 1.0f : -1.0f)
-                     * std::pow(std::abs(striae), 0.7f);
-            striae += 0.28f * std::sin(ang * capR * 7.6f
-                                       - striaePhase * 1.7f + jitter * 9.0f);
-            float striaeAmp = (0.020f
-                               + 0.042f * std::pow(jmax(facing, 0.0f), 1.5f)
-                               + 0.014f * jmax(quad, 0.0f))
-                              * smooth01(0.06f, 0.30f, r)
-                              * (1.0f - 0.55f * polish);
-            lum += striae * striaeAmp;
-            // Sulcos concentricos do torneamento (passo ~1,4 px),
-            // fase quebrada por ruido para nao virar grade regular.
-            float rings = std::sin(r * capR * 3.9f + jitter * 5.0f
-                                   + striaePhase);
-            lum += rings * 0.014f * (0.45f + 0.55f * jmax(facing, 0.0f))
-                   * smooth01(0.08f, 0.35f, r) * (1.0f - 0.4f * polish);
-            // Arranhoes em arco com pontas afiladas.
-            for (auto& sc : scratches) {
-                float d = std::fmod(ang - sc.a0 + 3.0f * MathConstants<float>::pi,
-                                    MathConstants<float>::twoPi)
-                          - MathConstants<float>::pi;
-                if (d < 0.0f || d > sc.len) continue;
-                float rd = (r - sc.rr) * capR;
-                float taper = std::sqrt(jmax(0.0f, std::sin(
-                    MathConstants<float>::pi * d / sc.len)));
-                lum += sc.amp * taper * std::exp(-(rd * rd) / 0.30f);
-            }
-            // Dither minimo (juiz 3: dither lia "textura gerada"): as
-            // estrias/sulcos ja quebram o banding do plato.
-            lum += (latticeHash(x / ss, y / ss, nseed + 29) - 0.5f) * 0.006f;
-            float v = jlimit(0.16f, 0.92f, lum) * 255.0f;
-            float rr8 = v + warm + tarnish * 6.0f;
-            float gg8 = v + warm * 0.35f + tarnish * 2.0f;
-            float bb8 = v - warm * 0.55f - tarnish * 3.0f;
-            ((PixelARGB*)(row + x * bmp.pixelStride))->setARGB(
-                (uint8)std::round(alpha * 255.0f),
-                (uint8)jlimit(0, 255, (int)std::round(rr8)),
-                (uint8)jlimit(0, 255, (int)std::round(gg8)),
-                (uint8)jlimit(0, 255, (int)std::round(bb8)));
-        }
-    }
-    cache[key] = img;
-    return img;
-}
-
-void drawAluminiumCap(Graphics& g, Point<float> centre, float capR, int seed) {
-    // setColour() anterior deixa a opacidade no alfa da cor; sem resetar
-    // a textura entraria translucida (armadilha do ciclo 3, agente 3).
+// Desenha um quadro de filmstrip (grade cols x linhas, quadros fw x fh)
+// esticado para o retangulo destino, com opacidade opcional (crossfade
+// da roda/LED). setOpacity(1) antes: drawImage herda o alfa do ultimo
+// setColour (armadilha conhecida deste arquivo).
+void drawSpriteFrame(Graphics& g, const Image& sheet, int frame, int cols,
+                     int fw, int fh, Rectangle<float> dest, float opacity = 1.0f) {
+    if (!sheet.isValid() || opacity <= 0.001f) return;
+    int sx = (frame % cols) * fw, sy = (frame / cols) * fh;
+    g.setOpacity(opacity);
+    g.drawImage(sheet,
+                (int)std::round(dest.getX()), (int)std::round(dest.getY()),
+                (int)std::round(dest.getWidth()), (int)std::round(dest.getHeight()),
+                sx, sy, fw, fh, false);
     g.setOpacity(1.0f);
-    g.drawImage(aluminiumCapTexture(capR, seed),
-                Rectangle<float>(centre.x - capR, centre.y - capR,
-                                 capR * 2.0f, capR * 2.0f),
-                RectanglePlacement::stretchToFit);
-    // Separacao tampa/baquelite: aro escuro fino + fio de luz do
-    // alto-esquerda (a tampa clara nao pode fundir com o ombro).
-    g.setColour(Colour(0xff1e1e1e).withAlpha(0.55f));
-    g.drawEllipse(centre.x - capR, centre.y - capR, capR * 2, capR * 2, 0.8f);
-    g.setColour(Colours::white.withAlpha(0.16f));
-    g.strokePath(arcPath(centre, capR - 0.6f, -1.55f, -0.15f), PathStrokeType(0.7f));
-}
-
-// Desgaste do baquelite (equipamento bem cuidado): polimento de dedo nas
-// bordas, microarranhões, leve esbranquiçamento, poeira nas estrias e
-// marquinhas de unha. Determinístico por semente; invisível a 100%.
-void drawBakeliteWear(Graphics& g, Point<float> centre, float radius, float innerR, int seed) {
-    // Esbranquiçamento/desbotamento difuso num trecho da saia.
-    {
-        float a = rnd01(seed, 1) * MathConstants<float>::twoPi;
-        auto pc = centre.getPointOnCircumference((radius + innerR) * 0.5f, a);
-        ColourGradient fade(Colour(0xffb8b0a2).withAlpha(0.09f), pc.x, pc.y,
-                            Colour(0xffb8b0a2).withAlpha(0.0f), pc.x + radius * 0.9f, pc.y, true);
-        g.setGradientFill(fade);
-        g.fillEllipse(centre.x - radius, centre.y - radius, radius * 2, radius * 2);
-    }
-    // Oleosidade sutil: brilho quente muito difuso embaixo (onde o dedo apoia).
-    {
-        ColourGradient oil(Colour(0xffe8d8b8).withAlpha(0.05f),
-                           centre.x, centre.y + radius * 0.55f,
-                           Colour(0xffe8d8b8).withAlpha(0.0f),
-                           centre.x, centre.y + radius * 1.25f, true);
-        g.setGradientFill(oil);
-        g.fillEllipse(centre.x - radius, centre.y - radius, radius * 2, radius * 2);
-    }
-    // Microarranhões curtos seguindo a saia (arcos longos e concentricos
-    // liam como aneis de vinil no ciclo 1: curtos, raios desencontrados).
-    for (int i = 0; i < 6; ++i) {
-        float rr = innerR + (radius - innerR) * (0.12f + 0.82f * rnd01(seed, 10 + i));
-        float a0 = rnd01(seed, 20 + i) * MathConstants<float>::twoPi;
-        float len = 0.18f + 0.45f * rnd01(seed, 30 + i);
-        g.setColour(Colour(0xffd8d4cc).withAlpha(0.07f + 0.06f * rnd01(seed, 90 + i)));
-        g.strokePath(arcPath(centre, rr, a0, a0 + len), PathStrokeType(0.7f));
-    }
-    // Poeira nas estrias: pontinhos claros no anel preto.
-    for (int i = 0; i < 14; ++i) {
-        float a = rnd01(seed, 100 + i) * MathConstants<float>::twoPi;
-        float rr = innerR + (radius - innerR) * rnd01(seed, 120 + i);
-        auto pt = centre.getPointOnCircumference(rr, a);
-        g.setColour(Colour(0xffc9c2b2).withAlpha(0.08f + 0.06f * rnd01(seed, 140 + i)));
-        g.fillEllipse(pt.x - 0.6f, pt.y - 0.6f, 1.2f, 1.2f);
-    }
-    // Marquinha de unha perto da borda (1 por knob, nem sempre).
-    if (rnd01(seed, 160) > 0.35f) {
-        float a0 = rnd01(seed, 161) * MathConstants<float>::twoPi;
-        g.setColour(Colour(0xffe2ddd2).withAlpha(0.13f));
-        g.strokePath(arcPath(centre, radius * 0.93f, a0, a0 + 0.22f), PathStrokeType(1.0f));
-    }
-    // Polimento de uso: fio de luz macio na borda do alto-esquerda
-    // (angulo 0 = 12h; alto-esquerda ~ -0,85), sombra no baixo-direita.
-    g.setColour(Colours::white.withAlpha(0.19f));
-    g.strokePath(arcPath(centre, radius - 0.7f, -1.7f, -0.1f), PathStrokeType(1.35f));
-    g.setColour(Colours::black.withAlpha(0.32f));
-    g.strokePath(arcPath(centre, radius - 0.7f, 1.5f, 3.1f), PathStrokeType(1.2f));
-}
-
-// Desgaste do plastico colorido dos rockers/botoes/rodas (bem cuidado,
-// deterministico por semente fixa): desbotamento/esbranquicamento difuso,
-// polimento de dedo, microarranhoes, marquinha de unha e poeira nas
-// frestas. Invisivel a 100%, perceptivel a 200-300% (dossie §4).
-// `r` = corpo do controle; `dark` = plastico escuro (power/modo desligado),
-// onde o desgaste le como fio claro; no claro/colorido, como risco fosco.
-void drawPlasticWear(Graphics& g, Rectangle<float> r, int seed, bool dark) {
-    Graphics::ScopedSaveState save(g);
-    Path clip;
-    clip.addRoundedRectangle(r, 3.0f);
-    g.reduceClipRegion(clip);
-
-    // Desbotamento desigual: mancha difusa mais clara num trecho da face.
-    {
-        float fx = r.getX() + (0.2f + 0.6f * rnd01(seed, 401)) * r.getWidth();
-        float fy = r.getY() + (0.2f + 0.6f * rnd01(seed, 402)) * r.getHeight();
-        float fr = jmax(r.getWidth(), r.getHeight()) * 0.75f;
-        ColourGradient fade(Colour(0xfff2ead8).withAlpha(dark ? 0.02f : 0.032f), fx, fy,
-                            Colour(0xfff2ead8).withAlpha(0.0f), fx + fr, fy, true);
-        g.setGradientFill(fade);
-        g.fillRect(r);
-    }
-    // Oleosidade/polimento do dedo: brilho quente muito difuso onde o dedo
-    // empurra (posicao varia por controle -- sem clones), sem digital.
-    {
-        float ox = r.getX() + (0.3f + 0.4f * rnd01(seed, 403)) * r.getWidth();
-        float oy = r.getY() + (0.3f + 0.4f * rnd01(seed, 404)) * r.getHeight();
-        ColourGradient oil(Colour(0xffffe9c4).withAlpha(dark ? 0.02f : 0.028f),
-                           ox, oy, Colour(0xffffe9c4).withAlpha(0.0f),
-                           ox + r.getWidth() * 0.55f, oy, true);
-        g.setGradientFill(oil);
-        g.fillRect(r);
-    }
-    // Esbranquicamento secundario, menor e desencontrado do primeiro.
-    {
-        float fx = r.getX() + (0.15f + 0.7f * rnd01(seed, 405)) * r.getWidth();
-        float fy = r.getY() + (0.15f + 0.7f * rnd01(seed, 406)) * r.getHeight();
-        float fr = jmax(r.getWidth(), r.getHeight()) * 0.4f;
-        ColourGradient fade(Colour(0xfff6f0e2).withAlpha(dark ? 0.015f : 0.024f), fx, fy,
-                            Colour(0xfff6f0e2).withAlpha(0.0f), fx + fr, fy, true);
-        g.setGradientFill(fade);
-        g.fillRect(r);
-    }
-    // Microarranhoes curtos e CURVOS (ciclo 4: so 3, alfa baixo e
-    // varredura curta -- 7 arcos liam riscos desenhados a 300%).
-    for (int i = 0; i < 3; ++i) {
-        float sx = r.getX() + (0.10f + 0.80f * rnd01(seed, 410 + i)) * r.getWidth();
-        float sy = r.getY() + (0.12f + 0.76f * rnd01(seed, 420 + i)) * r.getHeight();
-        float rad = 3.5f + 7.5f * rnd01(seed, 430 + i);
-        float a0 = rnd01(seed, 440 + i) * MathConstants<float>::twoPi;
-        float sweep = (0.22f + 0.38f * rnd01(seed, 450 + i))
-                    * (rnd01(seed, 455 + i) > 0.5f ? 1.0f : -1.0f);
-        g.setColour((dark || i % 2 == 0 ? Colour(0xffe8e2d4) : Colour(0xff2a2018))
-                        .withAlpha(0.045f + 0.035f * rnd01(seed, 460 + i)));
-        g.strokePath(arcPath(Point<float>(sx, sy), rad, a0, a0 + sweep),
-                     PathStrokeType(0.6f + 0.35f * rnd01(seed, 465 + i)));
-    }
-    // Bordas gastas: trechos curtos de fio claro irregular ao longo das
-    // arestas (polimento desigual, nao contorno uniforme de UI).
-    for (int i = 0; i < 4; ++i) {
-        float t0 = 0.08f + 0.7f * rnd01(seed, 520 + i);
-        float len = 0.10f + 0.22f * rnd01(seed, 525 + i);
-        g.setColour(Colour(0xfff2ecdc).withAlpha(0.06f + 0.07f * rnd01(seed, 528 + i)));
-        if (r.getWidth() >= r.getHeight()) {
-            float y = i % 2 == 0 ? r.getY() + 0.8f : r.getBottom() - 0.8f;
-            g.drawLine(r.getX() + t0 * r.getWidth(), y,
-                       r.getX() + (t0 + len) * r.getWidth(), y, 0.9f);
-        } else {
-            float x = i % 2 == 0 ? r.getX() + 0.8f : r.getRight() - 0.8f;
-            g.drawLine(x, r.getY() + t0 * r.getHeight(),
-                       x, r.getY() + (t0 + len) * r.getHeight(), 0.9f);
-        }
-    }
-    // Marquinha de unha: arco curtissimo perto de uma borda (nem sempre).
-    if (rnd01(seed, 470) > 0.3f) {
-        float nx = r.getX() + (0.15f + 0.7f * rnd01(seed, 471)) * r.getWidth();
-        float ny = rnd01(seed, 472) > 0.5f ? r.getY() + 2.5f : r.getBottom() - 2.5f;
-        g.setColour(Colour(0xfff0e8da).withAlpha(dark ? 0.08f : 0.10f));
-        g.strokePath(arcPath(Point<float>(nx, ny), 3.2f, -0.7f, 0.7f),
-                     PathStrokeType(0.8f));
-    }
-    // Poeira nas frestas: pontinhos cinza-claros junto as bordas internas.
-    for (int i = 0; i < 12; ++i) {
-        float edge = rnd01(seed, 480 + i);
-        float px = edge < 0.5f ? r.getX() + 1.0f + rnd01(seed, 490 + i) * 2.0f
-                   : edge < 0.75f ? r.getRight() - 1.0f - rnd01(seed, 490 + i) * 2.0f
-                                  : r.getX() + rnd01(seed, 490 + i) * r.getWidth();
-        float py = edge < 0.75f ? r.getY() + rnd01(seed, 500 + i) * r.getHeight()
-                                : (rnd01(seed, 500 + i) > 0.5f ? r.getBottom() - 1.5f
-                                                               : r.getY() + 1.5f);
-        g.setColour(Colour(0xffc9c2b2).withAlpha(0.07f + 0.07f * rnd01(seed, 510 + i)));
-        g.fillEllipse(px - 0.6f, py - 0.6f, 1.2f, 1.2f);
-    }
-}
-
-// Plastico acetinado inclinado em recesso, por pixel e cacheado
-// (ciclo 4, juiz 3: "metades de tom chapado bicolor, emenda reta --
-// le botao bicolor de UI, nao plastico inclinado acetinado").
-// Modelo: UMA peca rigida inclinada -- a altura cresce de forma
-// CONTINUA da ponta afundada ate a saliente (sem dois tons), com
-// sulco central (sombra + fio de luz do lado saliente + sombra
-// projetada sobre a metade afundada), parede da ponta saliente,
-// sombra da parede do recesso na ponta afundada, chanfros de borda
-// orientados pela luz (alto-esquerda) e grao acetinado irregular.
-// Sombreamento multiplicativo: matiz preservado (laranja B~31,
-// azul-ardosia, dentro do dossie). kind: 0 = rocker (com sulco),
-// 1 = peca saliente inteira (MODE ativo), 2 = peca afundada (MODE
-// inativo). Supersampling 3x; deterministico por semente.
-Image plasticTexture(int wPx, int hPx, Colour base, bool vertical,
-                     bool firstRaised, int seed, int kind) {
-    const int ss = 3;
-    static std::map<long long, Image> cache;
-    long long key = ((long long)seed << 40) | ((long long)(uint32_t)base.getARGB() << 8)
-                  | ((long long)wPx << 24) | ((long long)hPx << 16)
-                  | (vertical ? 4 : 0) | (firstRaised ? 2 : 0) | (long long)kind;
-    auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
-
-    const int W = wPx * ss, H = hPx * ss;
-    Image img(Image::ARGB, W, H, true);
-    Image::BitmapData bmp(img, Image::BitmapData::writeOnly);
-    const bool pale = base.getBrightness() > 0.82f;   // branco GLIDE/DECAY
-    const bool dark = base.getBrightness() < 0.25f;   // preto POWER/MODE
-    // Variacao fixa entre pecas da mesma cor (desbotamento desigual),
-    // multiplicativa p/ nao lavar o matiz.
-    float toneVar = 0.985f + 0.03f * rnd01(seed, 530);
-    float br = base.getFloatRed() * toneVar;
-    float bg = base.getFloatGreen() * toneVar;
-    float bb = base.getFloatBlue() * toneVar;
-    // Polimento de dedo: mancha suave na metade saliente (posicao da
-    // semente), ganho multiplicativo -- nao mistura p/ branco.
-    float polU = firstRaised ? 0.16f + 0.20f * rnd01(seed, 580)
-                             : 0.64f + 0.20f * rnd01(seed, 580);
-    if (kind != 0) polU = 0.30f + 0.40f * rnd01(seed, 580);
-    float polV = 0.30f + 0.40f * rnd01(seed, 581);
-    float polAmp = kind == 2 ? 0.015f : (kind == 1 ? 0.028f : 0.045f + 0.03f * rnd01(seed, 582));
-    const float axisLen = vertical ? (float)hPx : (float)wPx;
-    const float crossLen = vertical ? (float)wPx : (float)hPx;
-
-    for (int y = 0; y < H; ++y) {
-        auto* row = bmp.getLinePointer(y);
-        for (int x = 0; x < W; ++x) {
-            float px = ((float)x + 0.5f) / (float)ss;  // coords do corpo
-            float py = ((float)y + 0.5f) / (float)ss;
-            float u = (vertical ? py : px) / axisLen;        // eixo 0..1
-            float v = (vertical ? px : py) / crossLen;       // transversal
-            // Altura da peca inclinada: continua da ponta afundada (0)
-            // a saliente (1); leve curvatura (face nao e plano perfeito).
-            float hgt;
-            if (kind == 1)      hgt = 0.78f + 0.10f * (firstRaised ? 1.0f - u : u);
-            else if (kind == 2) hgt = 0.10f + 0.10f * (firstRaised ? 1.0f - u : u);
-            else {
-                float t = firstRaised ? 1.0f - u : u;
-                hgt = std::pow(t, 1.12f);
-            }
-            // Luminosidade pela inclinacao: faixa estreita o bastante
-            // p/ nao virar bicolor, larga o bastante p/ ler volume.
-            float lo = pale ? 0.845f : (dark ? 0.72f : 0.79f);
-            float hi = pale ? 0.99f : (dark ? 1.22f : 1.035f);
-            float lum = lo + (hi - lo) * hgt;
-            // Luz transversal: topo (horizontal) / esquerda (vertical)
-            // mais claros; a peca afundada perde mais luz p/ a base.
-            lum *= 1.0f + (0.5f - v) * (kind == 2 ? 0.10f : 0.055f);
-            // Sulco central do rocker: sombra estreita, fio de luz no
-            // labio saliente e sombra projetada sobre o lado afundado.
-            if (kind == 0) {
-                float du = (u - 0.5f) * axisLen;            // px da emenda
-                float raisedSide = firstRaised ? -1.0f : 1.0f;
-                lum *= 1.0f - 0.30f * std::exp(-du * du / 0.55f);
-                float lip = du - raisedSide * 1.15f;
-                lum *= 1.0f + 0.10f * std::exp(-lip * lip / 0.45f);
-                float spill = -raisedSide * du;             // >0 lado afundado
-                if (spill > 0.0f)
-                    lum *= 1.0f - 0.16f * std::exp(-spill / 2.6f);
-            }
-            // Ponta afundada: sombra da parede do recesso; ponta
-            // saliente: parede de ponta (mais escura, com fio no topo).
-            float endDist = (firstRaised ? (1.0f - u) : u) * axisLen;  // 0 = saliente
-            float pressDist = axisLen - endDist;                        // 0 = afundada
-            if (kind != 1)
-                lum *= 1.0f - 0.20f * std::exp(-pressDist / 2.2f);
-            if (kind != 2) {
-                float wall = std::exp(-endDist / 1.1f);
-                lum *= 1.0f - 0.13f * wall;
-                lum *= 1.0f + 0.07f * wall * (0.5f - v);
-            }
-            // Chanfros de borda orientados pela luz (alto-esquerda):
-            // topo/esquerda pegam luz, base/direita em sombra -- sem
-            // contorno uniforme de UI.
-            lum *= 1.0f + 0.058f * std::exp(-py / 1.15f)
-                        - 0.125f * std::exp(-((float)hPx - py) / 1.15f)
-                        + 0.045f * std::exp(-px / 1.15f)
-                        - 0.070f * std::exp(-((float)wPx - px) / 1.15f);
-            // Polimento de dedo + grao acetinado irregular (2 escalas).
-            float dpu = (u - polU) * axisLen, dpv = (v - polV) * crossLen;
-            lum *= 1.0f + polAmp * std::exp(-(dpu * dpu / 90.0f + dpv * dpv / 26.0f));
-            float grain = valueNoise(px * 1.35f, py * 1.35f, seed % 997 + 61) - 0.5f;
-            float grain2 = valueNoise(px * 0.42f, py * 0.42f, seed % 997 + 67) - 0.5f;
-            lum *= 1.0f + grain * 0.055f + grain2 * 0.040f;
-            // Cantos arredondados (raio 2,2) com alfa suave.
-            float qx = jmax(std::abs(px - wPx * 0.5f) - (wPx * 0.5f - 2.2f), 0.0f);
-            float qy = jmax(std::abs(py - hPx * 0.5f) - (hPx * 0.5f - 2.2f), 0.0f);
-            float cornerD = std::sqrt(qx * qx + qy * qy);
-            float alpha = clamp01((2.2f - cornerD) * 1.6f + 0.5f);
-            // Preto: um fio aditivo de luz p/ a forma ler sem virar cinza.
-            float add = dark ? 0.012f * hgt + 0.010f * (0.5f - v) : 0.0f;
-            auto chan = [&](float c) {
-                return (uint8_t)std::round(jlimit(0.0f, 1.0f, c * lum + add) * 255.0f);
-            };
-            ((PixelARGB*)(row + x * bmp.pixelStride))->setARGB(
-                (uint8_t)std::round(alpha * 255.0f), chan(br), chan(bg), chan(bb));
-        }
-    }
-    cache[key] = img;
-    return img;
-}
-
-// Corpo de rocker vintage (docs §2.2/§7.5): peca inclinada acetinada
-// em recesso (plasticTexture), sombra de contato macia e poeira na
-// fresta. Sem contorno preto duro nem metades chapadas (juiz 3).
-// `first` = metade esquerda (horizontal) ou de cima (vertical).
-void drawRockerBody(Graphics& g, Rectangle<float> body, Colour colour, bool vertical,
-                    bool firstRaised, int seed, bool highlighted) {
-    // Recesso: sombra de contato em camadas macias, mais funda sob a
-    // ponta saliente (que projeta sombra no painel).
-    for (int i = 3; i >= 1; --i) {
-        float grow = 0.7f * (float)i;
-        g.setColour(Colours::black.withAlpha(0.13f));
-        g.fillRoundedRectangle(body.expanded(grow).translated(0.0f, 0.45f * (float)i), 3.2f);
-    }
-    g.setColour(Colours::black.withAlpha(0.30f));
-    g.fillRoundedRectangle(body.expanded(0.9f), 2.8f);
-    for (int i = 0; i < 10; ++i) {  // poeira na fresta inferior/laterais
-        float t = rnd01(seed, 540 + i);
-        float px = t < 0.55f ? body.getX() + rnd01(seed, 550 + i) * body.getWidth()
-                   : (rnd01(seed, 550 + i) > 0.5f ? body.getX() - 1.1f : body.getRight() + 1.1f);
-        float py = t < 0.55f ? body.getBottom() + 1.0f
-                             : body.getY() + rnd01(seed, 560 + i) * body.getHeight();
-        g.setColour(Colour(0xffc9c2b2).withAlpha(0.06f + 0.06f * rnd01(seed, 570 + i)));
-        g.fillEllipse(px - 0.6f, py - 0.6f, 1.2f, 1.2f);
-    }
-    auto tex = plasticTexture((int)std::round(body.getWidth()),
-                              (int)std::round(body.getHeight()),
-                              colour, vertical, firstRaised, seed, 0);
-    g.setOpacity(1.0f);  // drawImage herda o alfa do ultimo setColour
-    g.drawImage(tex, body, RectanglePlacement::stretchToFit);
-    if (highlighted) {
-        g.setColour(Colours::white.withAlpha(0.045f));
-        g.fillRoundedRectangle(body, 2.2f);
-    }
-    drawPlasticWear(g, body, seed, colour.getBrightness() < 0.25f);
 }
 
 // Jack 1/4" (footswitch GLIDE/DECAY e PHONES), por pixel e cacheado
@@ -987,68 +310,6 @@ void drawJack(Graphics& g, Point<float> c, float R, int seed, float bright) {
     }
 }
 
-// Lente piloto (POWER/OVERLOAD), ciclo 4 (juiz 3: "piloto vermelho
-// saturado tipo LED moderno"): lente vintage de vermelho PROFUNDO,
-// nucleo quente pequeno e deslocado, brilho pontual minusculo e aro
-// metalico discreto e escuro (nao anel prateado de LED). Apagada
-// quase preta/marrom. Aro do POWER O 11,5 px, glow <= ~1,5 px
-// (docs §7.5). OVERLOAD acende em overloadLevel > 1.0 (paint).
-void drawPilotLens(Graphics& g, Point<float> c, float bezelR, bool lit, float glow) {
-    g.setColour(Colours::black.withAlpha(0.48f));
-    g.fillEllipse(c.x - bezelR, c.y - bezelR + 0.9f, bezelR * 2, bezelR * 2);
-    // Aro discreto: metal escuro gasto, fio de luz so no alto-esquerda.
-    ColourGradient bezel(Colour(0xff6a6d6c), c.x - bezelR, c.y - bezelR,
-                         Colour(0xff26282a), c.x + bezelR, c.y + bezelR, false);
-    bezel.addColour(0.55, Colour(0xff484b4c));
-    g.setGradientFill(bezel);
-    g.fillEllipse(c.x - bezelR, c.y - bezelR, bezelR * 2, bezelR * 2);
-    g.setColour(Colours::white.withAlpha(0.20f));
-    g.strokePath(arcPath(c, bezelR - 0.5f, -2.5f, -0.4f), PathStrokeType(0.7f));
-    g.setColour(Colours::black.withAlpha(0.34f));
-    g.strokePath(arcPath(c, bezelR - 0.5f, 0.8f, 2.7f), PathStrokeType(0.7f));
-    g.setColour(Colour(0xff8a7a5e).withAlpha(0.08f));  // tarnish
-    g.fillEllipse(c.x + bezelR * 0.05f, c.y + bezelR * 0.3f, bezelR * 0.85f, bezelR * 0.6f);
-    if (lit && glow > 0.0f) {  // halo minimo, vermelho profundo
-        float gr = bezelR + 1.4f;
-        ColourGradient halo(Colour(0xff8f1e0c).withAlpha(0.10f * glow), c.x, c.y,
-                            Colour(0xff8f1e0c).withAlpha(0.0f), c.x + gr, c.y, true);
-        g.setGradientFill(halo);
-        g.fillEllipse(c.x - gr, c.y - gr, gr * 2, gr * 2);
-    }
-    float lensR = bezelR * 0.74f;
-    // Domo de vidro vermelho profundo: centro quente, borda quase
-    // marrom-preta; sem saturacao de LED.
-    ColourGradient lens(lit ? Colour(0xff8c2410) : Colour(0xff241009),
-                        c.x - lensR * 0.45f, c.y - lensR * 0.5f,
-                        lit ? Colour(0xff380a04) : Colour(0xff0d0503),
-                        c.x + lensR, c.y + lensR, false);
-    lens.addColour(0.55, lit ? Colour(0xff621505) : Colour(0xff170a06));
-    g.setGradientFill(lens);
-    g.fillEllipse(c.x - lensR, c.y - lensR, lensR * 2, lensR * 2);
-    if (lit) {  // filamento: nucleo quente PEQUENO, nao a lente inteira
-        float coreR = lensR * 0.30f;
-        ColourGradient core(Colour(0xffd86a34).withAlpha(0.55f),
-                            c.x - lensR * 0.12f, c.y - lensR * 0.08f,
-                            Colour(0xffd86a34).withAlpha(0.0f),
-                            c.x - lensR * 0.12f + coreR, c.y - lensR * 0.08f, true);
-        g.setGradientFill(core);
-        g.fillEllipse(c.x - lensR, c.y - lensR, lensR * 2, lensR * 2);
-        g.setColour(Colour(0xffa83c1c).withAlpha(0.16f));  // reflexo inferior
-        g.strokePath(arcPath(c, lensR - 0.6f, 1.9f, 3.3f), PathStrokeType(0.7f));
-    }
-    g.setColour(Colours::black.withAlpha(0.42f));
-    g.drawEllipse(c.x - lensR, c.y - lensR, lensR * 2, lensR * 2, 0.8f);
-    // Brilho pontual minusculo no domo (reflexo do vidro, nao LED).
-    g.setColour(Colours::white.withAlpha(lit ? 0.34f : 0.20f));
-    g.fillEllipse(c.x - lensR * 0.52f, c.y - lensR * 0.58f, 1.1f, 1.1f);
-}
-// Plaqueta "Mr. M" DESENHADA vetorialmente (ciclo 4, pedido de
-// Gabriel: substituir o texto anterior da plaqueta por "Mr. M" no
-// MESMO estilo tipografico do logo -- letras brancas arredondadas,
-// traco monoline grosso, terminais redondos). Caixa de desenho
-// 92x30 px: cap-height 22, x-height do "r" 15, traco 4,4 (~20% da
-// cap-height, como o logo). "M" = hastes + V central arredondado nas
-// juncoes; "r" = haste + ombro em arco aberto; ponto = disco cheio.
 void drawMrMLogo(Graphics& g, Point<float> origin, float width, Colour ink) {
     const float k = width / 95.0f;
     auto P = [&](float x, float y) { return origin + Point<float>(x * k, y * k); };
@@ -1110,7 +371,7 @@ bool isBarButton(const Button& b) {
 // (nao o tamanho padrao de UI).
 Font PanelLookAndFeel::getTextButtonFont(TextButton& b, int) {
     if (isBarButton(b)) return font(12.5f);  // barra: legivel, discreta
-    auto f = font(8.0f);  // escala da serigrafia, nao texto de UI
+    auto f = font(9.0f);  // serigrafia legivel sobre o corpo 44x19
     f.setExtraKerningFactor(0.03f);
     return f;
 }
@@ -1122,7 +383,7 @@ void PanelLookAndFeel::drawButtonText(Graphics& g, TextButton& b, bool, bool) {
     }
     auto area = b.getLocalBounds().reduced(8, 2);
     g.setFont(getTextButtonFont(b, b.getHeight()));
-    g.setColour(kCream.withAlpha(b.isEnabled() ? 0.95f : 0.35f));
+    g.setColour(kCream.withAlpha(b.isEnabled() ? 0.88f : 0.32f));
     // Nome do preset alinhado a esquerda; demais botoes centrados.
     auto justification = b.getComponentID() == "barPresetName"
                              ? Justification::centredLeft
@@ -1132,238 +393,43 @@ void PanelLookAndFeel::drawButtonText(Graphics& g, TextButton& b, bool, bool) {
 
 void PanelLookAndFeel::drawRotarySlider(Graphics& g, int x, int y, int width, int height,
                                        float pos, float startAngle, float endAngle, Slider& slider) {
-    // Bounds = diametro do knob + folga; a escala serigrafada e desenhada
-    // pelo editor (paint), fora do clip do slider.
-    auto bounds = Rectangle<float>((float)x, (float)y, (float)width, (float)height).reduced(6.0f);
-    auto centre = bounds.getCentre();
-    float radius = jmin(bounds.getWidth(), bounds.getHeight()) / 2.0f;
-    float angle = startAngle + pos * (endAngle - startAngle);
+    // Filmstrip 3D (Vera): grade 7x7, quadros 192, frame i = angulo
+    // -135 + i*5,625 graus (0 = 12h, horario). Bounds do slider = lado
+    // do quadro destino (D/0,62, ver placeKnob); corpo = 62% do lado.
+    // Continuos/FREQUENCY giram 270 graus: frame = round(pos*48), o
+    // contrato literal. Seletores RANGE/WAVEFORM giram ~210 graus como
+    // no original (escala serigrafada LO..2' nessa faixa): o frame e o
+    // do angulo atual do ponteiro, p/ nao desalinhar da escala nem
+    // mudar o arrasto -- adaptacao documentada no relatorio do Ciro.
     auto id = slider.getComponentID();
-    const int seed = knobSeed(id);
-    // Tres tipos do original (diametro: FREQUENCY 1,0 > seletor ~0,9 >
-    // continuo ~0,78; tampa/diametro: seletor ~37%, continuo ~58%,
-    // frequencia ~64% -- ver docs/referencias-visuais.md secao 1).
     bool selector = id.startsWith("range") || id.startsWith("wave");
     bool frequency = id.startsWith("detune");
-    const float lightDir = -0.85f;  // luz fixa do alto-esquerda (0 = 12h)
-
-    // Sombra projetada curta e macia, para baixo-direita.
-    for (int i = 4; i >= 1; --i) {
-        float grow = (float)i * 1.7f;
-        g.setColour(Colours::black.withAlpha(0.20f));
-        g.fillEllipse(centre.x - radius - grow + 2.5f, centre.y - radius - grow + 4.5f,
-                      (radius + grow) * 2, (radius + grow) * 2);
-    }
-
-    // Saia/anel de baquelite desenhado por celulas angulares x radiais: a
-    // luminosidade segue a inclinacao da superficie conica em relacao a luz
-    // (claro no trecho voltado para o alto-esquerda, escuro no oposto) com
-    // modulacao facetada/estriada presa ao corpo do knob. E isso que da
-    // VOLUME ao cone -- gradiente chapado + aneis concentricos lia como
-    // disco de vinil, e raios radiais retos liam como engrenagem (ciclo 1).
-    // bands: fracoes do raio (de dentro para fora); profile: forca do
-    // reflexo do cone em cada banda; facets/modAmp: ondulacao presa ao knob.
-    auto drawSkirt = [&](const Path& silhouette, const float* bands, int nBands,
-                         const float* profile, int facets, float modAmp,
-                         float baseLum, float coneAmp,
-                         float exponent = 1.6f, float darkAmp = 0.030f,
-                         float facetPow = 1.0f) {
-        Graphics::ScopedSaveState save(g);
-        g.reduceClipRegion(silhouette);
-        // Perfil radial INTERPOLADO (ciclo 4): bandas discretas liam
-        // como aneis/raios a 300%; passos radiais de ~1,1 px com o
-        // reflexo do cone variando de forma continua.
-        auto profAt = [&](float frac) {
-            for (int b = 0; b + 1 < nBands; ++b) {
-                if (frac <= bands[b + 1] || b + 2 == nBands) {
-                    float t = clamp01((frac - bands[b])
-                                      / jmax(1.0e-4f, bands[b + 1] - bands[b]));
-                    float p1 = profile[jmin(b + 1, nBands - 2)];
-                    return profile[b] + (p1 - profile[b]) * t;
-                }
-            }
-            return profile[nBands - 2];
-        };
-        const int slices = 180;
-        const float rIn = bands[0], rOut = bands[nBands - 1];
-        const int rSteps = jmax(4, (int)std::round(
-            (rOut - rIn) * radius / 1.1f));
-        for (int s = 0; s < rSteps; ++s) {
-            float f0 = rIn + (rOut - rIn) * (float)s / (float)rSteps;
-            float f1 = rIn + (rOut - rIn) * (float)(s + 1) / (float)rSteps;
-            float prof = profAt((f0 + f1) * 0.5f);
-            float r0 = radius * f0, r1 = radius * f1;
-            for (int i = 0; i < slices; ++i) {
-                float a0 = MathConstants<float>::twoPi * (float)i / slices;
-                float a1 = MathConstants<float>::twoPi * (float)(i + 1) / slices;
-                float mid = (a0 + a1) * 0.5f;
-                float facing = std::cos(mid - lightDir);
-                // Faceta/flauta moldada: variacao de BRILHO suave presa
-                // ao corpo (expoente > 1 achata os picos; plato com
-                // transicao rapida lia como raios/spokes convergindo --
-                // juiz 3). So aparece onde a luz raspa o cone.
-                float facet = std::cos((float)facets * (mid - angle));
-                facet = (facet >= 0.0f ? 1.0f : -1.0f)
-                        * std::pow(std::abs(facet), facetPow);
-                float lum = baseLum
-                    + coneAmp * prof
-                          * std::pow(jmax(facing, 0.0f), exponent)
-                    - darkAmp * std::pow(jmax(-facing, 0.0f), 1.4f)
-                    + modAmp * facet * (0.25f + 0.75f * prof)
-                             * (0.30f + 0.70f * std::pow(jmax(facing, 0.0f), 1.2f));
-                lum = jlimit(0.02f, 0.55f, lum);
-                Path cell;
-                cell.startNewSubPath(centre.getPointOnCircumference(r0, a0));
-                cell.lineTo(centre.getPointOnCircumference(r1, a0));
-                cell.lineTo(centre.getPointOnCircumference(r1, a1));
-                cell.lineTo(centre.getPointOnCircumference(r0, a1));
-                cell.closeSubPath();
-                // Baquelite levemente quente, nunca cinza neutro de plastico.
-                g.setColour(Colour::fromFloatRGBA(lum * 1.04f, lum, lum * 0.96f, 1.0f));
-                g.fillPath(cell);
-            }
-        }
-    };
-
-    if (selector) {
-        // Seletor RANGE/WAVEFORM: saia conica facetada (12 facetas largas,
-        // silhueta circular), tampa pequena ~37%, braco ponteiro fino.
-        Path disc;
-        disc.addEllipse(centre.x - radius, centre.y - radius, radius * 2, radius * 2);
-        // Perfil radial: plato junto a tampa, rampa conica no meio (reflexo
-        // forte), chanfro da borda. Sem anel concentrico desenhado.
-        const float bands[]   = {0.0f, 0.40f, 0.55f, 0.70f, 0.84f, 0.94f, 1.02f};
-        const float profile[] = {0.22f, 0.62f, 1.0f, 0.92f, 0.55f, 0.30f};
-        // Ciclo 3: cone e facetas LEGIVEIS a 100% (juiz 3: "disco preto
-        // plano, facetas invisiveis mesmo a 400%"). Rampa conica forte
-        // voltada para a luz, lado oposto perto do preto, 12 facetas
-        // largas com variacao de brilho presa ao corpo.
-        // Ciclo 4 (juiz 3: 12 facetas liam raios/spokes): amplitude
-        // bem menor e seno achatado -- facetamento so como brilho
-        // sutil do cone de baquelite, silhueta e planos continuos.
-        drawSkirt(disc, bands, 7, profile, 12, 0.020f, 0.120f, 0.40f,
-                  1.50f, 0.045f, 1.5f);
-        // Sombra macia do ombro sob a tampa (so junto a tampa, sem anel a
-        // meia-saia) + fio de luz do ombro no alto-esquerda.
-        float capR = radius * 0.37f;
-        for (int i = 0; i < 3; ++i) {
-            g.setColour(Colours::black.withAlpha(0.13f - 0.04f * (float)i));
-            g.drawEllipse(centre.x - capR - 1.0f - (float)i, centre.y - capR - 1.0f - (float)i,
-                          (capR + 1.0f + (float)i) * 2, (capR + 1.0f + (float)i) * 2, 1.1f);
-        }
-        g.setColour(Colours::white.withAlpha(0.14f));
-        g.strokePath(arcPath(centre, capR + 2.2f, -1.6f, -0.2f), PathStrokeType(1.0f));
-
-        drawBakeliteWear(g, centre, radius, capR, seed);
-
-        // Braco ponteiro triangular fino, da tampa ate a borda da saia
-        // (base ~1/6 do raio, afunilando; sem cunha larga). Embutido com
-        // sombra de sulco e face metalica clara com gradiente transversal.
-        auto dir = Point<float>(std::sin(angle), -std::cos(angle));
-        auto perp = Point<float>(dir.y, -dir.x);
-        float baseHalf = radius * 0.060f;
-        float tipHalf = radius * 0.010f;  // ponta fina triangular (juiz 3: cunha larga truncada)
-        Path arm;
-        arm.startNewSubPath(centre + dir * (radius * 0.30f) + perp * baseHalf);
-        arm.lineTo(centre + dir * (radius * 0.975f) + perp * tipHalf);
-        arm.lineTo(centre + dir * (radius * 0.975f) - perp * tipHalf);
-        arm.lineTo(centre + dir * (radius * 0.30f) - perp * baseHalf);
-        arm.closeSubPath();
-        g.setColour(Colours::black.withAlpha(0.60f));
-        g.fillPath(arm, AffineTransform::translation(0.7f, 0.9f));
-        {
-            Graphics::ScopedSaveState save(g);
-            g.reduceClipRegion(arm);
-            auto p0 = centre + perp * baseHalf, p1 = centre - perp * baseHalf;
-            ColourGradient armGrad(Colour(0xffd9d6cc), p0.x, p0.y,
-                                   Colour(0xffa8a8a0), p1.x, p1.y, false);
-            g.setGradientFill(armGrad);
-            g.fillRect(Rectangle<float>(centre.x - radius, centre.y - radius,
-                                        radius * 2, radius * 2));
-            // Escurece rumo a ponta (a saia desce; a tinta acompanha).
-            ColourGradient tip(Colours::transparentBlack, centre.x, centre.y,
-                               Colours::black.withAlpha(0.22f),
-                               centre.x + dir.x * radius, centre.y + dir.y * radius, false);
-            g.setGradientFill(tip);
-            g.fillRect(Rectangle<float>(centre.x - radius, centre.y - radius,
-                                        radius * 2, radius * 2));
-        }
-        g.setColour(Colours::black.withAlpha(0.50f));
-        g.strokePath(arm, PathStrokeType(0.6f));
-        // Tinta do ponteiro levemente gasta: falhas fixas por knob.
-        for (int i = 0; i < 5; ++i) {
-            float t = 0.45f + 0.5f * rnd01(seed, 200 + i);
-            auto pt = centre + dir * (radius * t)
-                    + perp * ((rnd01(seed, 210 + i) - 0.5f) * baseHalf * (1.0f - t));
-            g.setColour(Colour(0xff242424).withAlpha(0.18f + 0.16f * rnd01(seed, 220 + i)));
-            g.fillEllipse(pt.x - 0.6f, pt.y - 0.6f, 1.2f, 1.2f);
-        }
-
-        drawAluminiumCap(g, centre, capR, seed);
-        // Linha fina gravada na tampa, alinhada ao braco (sulco escuro com
-        // fio claro ao lado, como gravacao em metal).
-        g.setColour(Colours::white.withAlpha(0.25f));
-        g.drawLine({centre + dir * (capR * 0.18f) + perp * 0.9f,
-                    centre + dir * (capR * 0.96f) + perp * 0.9f}, 0.8f);
-        g.setColour(Colour(0xff222222).withAlpha(0.62f));
-        g.drawLine({centre + dir * (capR * 0.18f), centre + dir * (capR * 0.96f)}, 0.95f);
-        return;
-    }
-
-    // Continuo (Cosmo, tampa ~58%) e FREQUENCY (disco ~64%): anel preto
-    // estriado de ondulacao RASA -- silhueta quase circular (amplitude
-    // ~1% do raio) e estrias so como variacao de brilho, sem dentes.
-    float capR = radius * (frequency ? 0.64f : 0.58f);
-    const int flutes = frequency ? 36 : 18;
-    const float amp = frequency ? 0.006f : 0.010f;
-    Path skirt;
-    const int steps = 240;
-    for (int i = 0; i <= steps; ++i) {
-        float a = MathConstants<float>::twoPi * (float)i / steps;
-        float rr = radius * (1.0f + amp * std::cos((float)flutes * (a - angle)));
-        auto pt = centre.getPointOnCircumference(rr, a);
-        if (i == 0) skirt.startNewSubPath(pt); else skirt.lineTo(pt);
-    }
-    skirt.closeSubPath();
-    const float capFrac = frequency ? 0.64f : 0.58f;
-    const float bands[]   = {capFrac - 0.04f, capFrac + 0.10f, 0.86f, 0.95f, 1.02f};
-    const float profile[] = {0.55f, 1.0f, 0.70f, 0.35f};
-    drawSkirt(skirt, bands, 5, profile, flutes, frequency ? 0.024f : 0.030f,
-              0.090f, 0.27f, 1.45f, 0.038f, 1.15f);
-    // Ombro entre anel e tampa: sombra fina, sem anel duro.
-    g.setColour(Colours::black.withAlpha(0.50f));
-    g.drawEllipse(centre.x - capR - 0.8f, centre.y - capR - 0.8f,
-                  (capR + 0.8f) * 2, (capR + 0.8f) * 2, 1.2f);
-
-    drawBakeliteWear(g, centre, radius, capR, seed);
-    drawAluminiumCap(g, centre, capR, seed);
-
-    // Ponto branco indicador na saia, alongado no sentido radial e
-    // chegando perto da borda, com tinta levemente gasta.
-    // Ciclo 4 (juiz 3: ponto alongado lia "risco" a 300%): ponto
-    // quase redondo, proporcional ao original, dentro do anel.
-    float dotCentreR = radius * (frequency ? 0.850f : 0.860f);
-    float dotRadial = radius * (frequency ? 0.085f : 0.095f);
-    float dotTang = radius * (frequency ? 0.058f : 0.068f);
-    auto dotC = centre.getPointOnCircumference(dotCentreR, angle);
-    auto dotPath = [&](Point<float> c) {
-        Path p;
-        p.addEllipse(c.x - dotTang, c.y - dotRadial, dotTang * 2, dotRadial * 2);
-        p.applyTransform(AffineTransform::rotation(angle, c.x, c.y));
-        return p;
-    };
-    g.setColour(Colours::black.withAlpha(0.55f));
-    g.fillPath(dotPath(dotC + Point<float>(0.6f, 0.8f)));
-    g.setColour(Colour(0xffefe8d6).withAlpha(0.94f));
-    g.fillPath(dotPath(dotC));
-    auto dir = Point<float>(std::sin(angle), -std::cos(angle));
-    auto perp = Point<float>(dir.y, -dir.x);
-    for (int i = 0; i < 5; ++i) {  // falhas fixas na tinta do ponto
-        auto pt = dotC + dir * ((rnd01(seed, 230 + i) - 0.5f) * dotRadial * 1.5f)
-                       + perp * ((rnd01(seed, 240 + i) - 0.5f) * dotTang * 1.4f);
-        g.setColour(Colour(0xff1c1c1c).withAlpha(0.28f));
-        g.fillEllipse(pt.x - 0.4f, pt.y - 0.4f, 0.8f, 0.8f);
-    }
+    float angleDeg = (startAngle + pos * (endAngle - startAngle)
+                      - MathConstants<float>::twoPi)
+                     * 180.0f / MathConstants<float>::pi;
+    int frame = jlimit(0, 48, (int)std::round((angleDeg + 135.0f) / 270.0f * 48.0f));
+    const auto& assets = panelAssets();
+    // Variante A/B deterministica por id (tabuleiro pela posicao no
+    // layout: vizinhos horizontais/verticais sempre alternam;
+    // FREQUENCY detune2=A, detune3=B, como pediu a Vera).
+    // B: glide/drive/level2 (CONTROLLERS/MIXER), emphasis/fAttack/
+    // fSustain/aDecay (tabuleiro MODIFIERS), reverbMix (ciclo 5: era
+    // o volumePhones, mesma posicao/variante), wave1/range2/wave3
+    // (seletores), detune3. Os demais sao A.
+    static const char* const variantB[] = {
+        "glide", "drive", "level2", "emphasis", "fAttack", "fSustain",
+        "aDecay", "reverbMix", "wave1", "range2", "wave3", "detune3"};
+    bool useB = false;
+    for (auto* b : variantB)
+        if (id == b) useB = true;
+    const Image& sheet = assets.knob[selector ? 1 : frequency ? 2 : 0]
+                                    [useB ? 1 : 0];
+    float side = (float)jmin(width, height);
+    auto dest = Rectangle<float>((float)x + ((float)width - side) / 2.0f,
+                                 (float)y + ((float)height - side) / 2.0f,
+                                 side, side);
+    g.setImageResamplingQuality(Graphics::highResamplingQuality);
+    drawSpriteFrame(g, sheet, frame, 7, 192, 192, dest);
 }
 
 // Botoes MONO/POLY/UNISON (unica adicao ao painel), ciclo 4 (juiz 3:
@@ -1377,53 +443,51 @@ void PanelLookAndFeel::drawRotarySlider(Graphics& g, int x, int y, int width, in
 void PanelLookAndFeel::drawButtonBackground(Graphics& g, Button& b, const Colour&,
                                             bool highlighted, bool down) {
     if (isBarButton(b)) {
+        // Plaquinhas de painel preto-quente sobre a faixa de madeira
+        // da barra (ciclo 2: sem pilula cinza de UI; canto quase reto,
+        // fio de luz quente em cima, filete dourado gasto na borda).
         auto r = b.getLocalBounds().toFloat().reduced(0.5f);
-        g.setColour(Colours::black.withAlpha(0.55f));
-        g.fillRoundedRectangle(r.translated(0.0f, 1.0f), 4.0f);
-        ColourGradient grad(Colour(0xff3a3a3d), r.getX(), r.getY(),
-                            Colour(0xff242426), r.getX(), r.getBottom(), false);
+        g.setColour(Colours::black.withAlpha(0.60f));
+        g.fillRoundedRectangle(r.translated(0.0f, 1.0f), 2.5f);
+        ColourGradient grad(Colour(0xff2e2117), r.getX(), r.getY(),
+                            Colour(0xff1a120c), r.getX(), r.getBottom(), false);
         g.setGradientFill(grad);
-        g.fillRoundedRectangle(r, 4.0f);
+        g.fillRoundedRectangle(r, 2.5f);
+        g.setColour(Colour(0xffffe2b0).withAlpha(0.13f));  // fio de luz quente
+        g.drawLine(r.getX() + 3.0f, r.getY() + 0.8f, r.getRight() - 3.0f,
+                   r.getY() + 0.8f, 0.9f);
         if (highlighted && b.isEnabled()) {
-            g.setColour(Colours::white.withAlpha(0.07f));
-            g.fillRoundedRectangle(r, 4.0f);
+            g.setColour(Colour(0xffffe2b0).withAlpha(0.08f));
+            g.fillRoundedRectangle(r, 2.5f);
         }
         if (down && b.isEnabled()) {
-            g.setColour(Colours::black.withAlpha(0.25f));
-            g.fillRoundedRectangle(r, 4.0f);
+            g.setColour(Colours::black.withAlpha(0.28f));
+            g.fillRoundedRectangle(r, 2.5f);
         }
-        g.setColour(Colours::white.withAlpha(0.14f));
-        g.drawRoundedRectangle(r, 4.0f, 1.0f);
+        g.setColour(Colour(0xffe8c288).withAlpha(b.isEnabled() ? 0.17f : 0.09f));
+        g.drawRoundedRectangle(r, 2.5f, 1.0f);
         return;
     }
-    auto body = b.getLocalBounds().toFloat().reduced(3.0f);  // 45x16
+    // MODE mono/poly/unison (ciclo 4, feedback Gabriel 15h14): nao
+    // sao on/off, logo SEM relevo de rocker -- botao plano chanfrado
+    // com luz (mode_botao.png da Vera: quadro 0 = apagado fosco,
+    // quadro 1 = aceso laranja com halo contido no alfa). Quadro
+    // destino 90x42 centrado nos bounds 51x22 (corpo ~44x20);
+    // bounds/hit inalterados, texto por cima (creme/cinza quente).
     bool selected = b.getToggleState();
-    int seed = knobSeed(b.getButtonText());
-    // Recesso macio; a peca ativa projeta sombra maior (saliente).
-    for (int i = 3; i >= 1; --i) {
-        float grow = 0.7f * (float)i;
-        g.setColour(Colours::black.withAlpha(0.13f));
-        g.fillRoundedRectangle(body.expanded(grow)
-                                   .translated(0.0f, (selected ? 0.55f : 0.35f) * (float)i),
-                               3.2f);
-    }
-    g.setColour(Colours::black.withAlpha(0.30f));
-    g.fillRoundedRectangle(body.expanded(0.9f), 2.8f);
-    auto tex = plasticTexture((int)std::round(body.getWidth()),
-                              (int)std::round(body.getHeight()),
-                              selected ? kOrange : kSwitchBlack,
-                              false, false, seed, selected ? 1 : 2);
-    g.setOpacity(1.0f);  // drawImage herda o alfa do ultimo setColour
-    g.drawImage(tex, body, RectanglePlacement::stretchToFit);
+    const auto& assets = panelAssets();
+    auto centre = b.getLocalBounds().toFloat().getCentre();
+    auto dest = Rectangle<float>(centre.x - 45.0f, centre.y - 21.0f, 90.0f, 42.0f);
+    g.setImageResamplingQuality(Graphics::highResamplingQuality);
+    drawSpriteFrame(g, assets.modeBotao, selected ? 1 : 0, 2, 180, 84, dest);
     if (highlighted) {
-        g.setColour(Colours::white.withAlpha(0.045f));
-        g.fillRoundedRectangle(body, 2.2f);
+        g.setColour(Colours::white.withAlpha(0.05f));
+        g.fillRoundedRectangle(dest.reduced(23.0f, 11.5f), 2.2f);
     }
     if (down) {
         g.setColour(Colours::black.withAlpha(0.16f));
-        g.fillRoundedRectangle(body, 2.2f);
+        g.fillRoundedRectangle(dest.reduced(23.0f, 11.5f), 2.2f);
     }
-    drawPlasticWear(g, body, seed, !selected);
 }
 
 // Rodas PITCH/MOD. do vintage (docs §7.1), ciclo 4 (juiz 3: "face
@@ -1442,140 +506,80 @@ void PanelLookAndFeel::drawButtonBackground(Graphics& g, Button& b, const Colour
 void PanelLookAndFeel::drawLinearSlider(Graphics& g, int x, int y, int width, int height,
                                         float, float, float,
                                         Slider::SliderStyle, Slider& slider) {
-    auto r = Rectangle<float>((float)x, (float)y, (float)width, (float)height);
+    // Roda 3D (Vera ciclo 2; shear de perspectiva do Otto no ciclo
+    // 5): 9 frames de fase de estria (loop perfeito), desenhada
+    // dentro da fenda do fundo novo (centros logicos
+    // (81,3,601)/(141,3,601) -- +1,3 em x do ciclo 5; vazio escuro
+    // ~22x112 logicos, paralelogramo inclinado ~4 graus).
+    // Quadro destino 26x124 logicos: face creme ~15 px de largura e
+    // ~96 de comprimento, pontas afundando/desvanecendo no alfa do
+    // sprite antes das extremidades da fenda. Fase: pitch (+-1) 4
+    // voltas no curso total, mod (0..1) 6 voltas, com crossfade.
     bool isPitch = slider.getComponentID() == "pitchWheel";
-    int seed = knobSeed(slider.getComponentID());
-    double v = slider.getValue();  // pitch -1..1, mod 0..1
-    float travel = isPitch ? (float)v : (float)(v - 0.5) * 2.0f;  // -1..1
+    double v = slider.getValue();
+    double turns = isPitch ? (v + 1.0) * 2.0 : v * 6.0;
+    double phase = turns - std::floor(turns);
+    double k = phase * 9.0;
+    int frame = (int)std::floor(k) % 9;
+    float frac = (float)(k - std::floor(k));
+    auto centre = Rectangle<float>((float)x, (float)y, (float)width, (float)height)
+                      .getCentre();
+    auto dest = Rectangle<float>(centre.x - 13.0f, centre.y - 65.0f, 26.0f, 124.0f);
+    g.setImageResamplingQuality(Graphics::highResamplingQuality);
+    drawSpriteFrame(g, panelAssets().roda, frame, 9, 64, 320, dest, 1.0f - frac);
+    drawSpriteFrame(g, panelAssets().roda, (frame + 1) % 9, 9, 64, 320, dest, frac);
+    // Ponto de referencia pintado por cima na posicao do valor
+    // (Dora §11.5; no sprite ele mentiria a posicao -- Vera ciclo 4):
+    // pitch no centro em repouso, mod embaixo no zero; viaja com o
+    // valor ao longo da face creme e some nas extremidades.
+    double posNorm = isPitch ? v : v * 2.0 - 1.0;  // -1..1
+    float dotY = dest.getCentreY() - (float)posNorm * 34.0f;
+    // Ciclo 5 (Otto): o ponto acompanha o shear da face/fenda --
+    // sem isto ele saia ~2,4 px do centro da face nos extremos.
+    float dotX = dest.getCentreX() - 0.070f * (dotY - dest.getCentreY());
+    float fade = jlimit(0.0f, 1.0f, 1.15f - (float)std::abs(posNorm));
+    g.setColour(Colour(0xff2a2018).withAlpha(0.82f * fade));
+    g.fillEllipse(dotX - 2.3f, dotY - 2.3f, 4.6f, 4.6f);
+    g.setColour(Colour(0xffffe2b0).withAlpha(0.30f * fade));
+    g.drawEllipse(dotX - 2.3f, dotY - 2.3f, 4.6f, 4.6f, 0.7f);
+}
 
-    const float cx = r.getCentreX();
-    const float slotW = 19.5f, slotH = (float)height;  // fenda 19,5x118
-    const float cy = r.getCentreY();
-    const float halfH = slotH / 2.0f;
-    const float faceHalf = 6.75f;                       // face ~13,5 px
-
-    // Mapeamento superficie do disco -> tela (comprime nas pontas) e
-    // sua inversa aproximada p/ posicionar os sulcos por pixel.
-    auto surfY = [&](float d) {
-        const float knee = 34.0f, tail = 25.0f;
-        float a = std::abs(d);
-        float mapped = a <= knee ? a : knee + tail * std::tanh((a - knee) / tail);
-        return cy + (d < 0.0f ? -mapped : mapped);
-    };
-    auto surfD = [&](float yy) {
-        const float knee = 34.0f, tail = 25.0f;
-        float m = yy - cy;
-        float a = std::abs(m);
-        float d = a <= knee ? a
-                  : knee + tail * std::atanh(jmin(0.985f, (a - knee) / tail));
-        return m < 0.0f ? -d : d;
-    };
-    float offset = travel * 30.0f;             // sulcos rolam com o valor
-    float dotD = -travel * 32.0f;              // ponto acompanha a rotacao
-    float dotY = surfY(dotD);
-    float dotSquash = jlimit(0.45f, 1.0f,
-        std::abs(surfY(dotD + 2.0f) - surfY(dotD - 2.0f)) / 4.0f);
-
-    const int ss = 2;
-    const int W = width * ss, H = height * ss;
-    Image img(Image::ARGB, W, H, true);
-    {
-        Image::BitmapData bmp(img, Image::BitmapData::writeOnly);
-        for (int j = 0; j < H; ++j) {
-            auto* row = bmp.getLinePointer(j);
-            for (int i = 0; i < W; ++i) {
-                float px = r.getX() + ((float)i + 0.5f) / (float)ss;
-                float py = r.getY() + ((float)j + 0.5f) / (float)ss;
-                float dx = px - cx;
-                float t = jlimit(0.0f, 1.0f, std::abs(py - cy) / halfH);
-                // Largura aparente: quase constante, afunila so no fim.
-                float hw = faceHalf * (1.0f - 0.20f * std::pow(
-                    jmax(0.0f, (t - 0.72f) / 0.28f), 1.7f));
-                float s = dx / hw;  // -1..1 na face
-                // Fenda: preto profundo com paredes internas.
-                float lum = 0.030f;
-                float warm = 0.0f;
-                float inSlot = smooth01(slotW * 0.5f + 0.4f, slotW * 0.5f - 0.4f,
-                                        std::abs(dx));
-                float alpha = inSlot;
-                if (std::abs(dx) < slotW * 0.5f) {
-                    // Parede lateral da fenda: fio de luz a direita,
-                    // sombra a esquerda; topo/base em sombra profunda.
-                    float wall = smooth01(hw + 0.6f, slotW * 0.5f, std::abs(dx));
-                    lum += wall * (dx > 0.0f ? 0.045f : 0.012f);
-                    lum *= 1.0f - 0.55f * std::pow(t, 6.0f);
-                }
-                if (std::abs(s) < 1.06f) {
-                    // Cilindro: centro claro deslocado p/ a luz,
-                    // laterais caindo; a face lateral do disco
-                    // (|s|>0,86) entra em sombra -- fio escuro fino
-                    // como na foto, sem contorno desenhado.
-                    float cyl = 0.60f + 0.42f * std::pow(
-                        jmax(0.0f, std::cos((s + 0.16f) * 1.18f)), 1.35f);
-                    cyl *= 1.0f - 0.38f * smooth01(0.80f, 1.0f, std::abs(s));
-                    float face = cyl;
-                    // Sulcos irregulares do disco (so horizontais).
-                    float d = surfD(py) - offset + 0.55f * s * s;
-                    float spacing = 4.1f;
-                    float kf = std::floor(d / spacing);
-                    float jitter = (rnd01(seed, 800 + (int)kf + 64) - 0.5f) * 1.9f;
-                    float phase = d - kf * spacing - jitter;  // 0 = sulco
-                    float grooveDepth = (0.30f + 0.70f * rnd01(seed, 860 + (int)kf + 64))
-                                      * (0.40f + 0.80f * s * s);
-                    face *= 1.0f - 0.125f * grooveDepth
-                                  * std::exp(-phase * phase / 0.30f);
-                    // Amarelamento/polimento desiguais + grao fino.
-                    float yel = valueNoise(px * 0.30f, py * 0.055f, seed % 997 + 83);
-                    warm = 0.05f * smooth01(0.45f, 0.85f, yel);
-                    face *= 1.0f + 0.05f * std::exp(-std::pow((py - cy) / 34.0f, 2.0f))
-                                       * (1.0f - s * s);
-                    face *= 1.0f + (valueNoise(px * 1.5f, py * 1.5f,
-                                               seed % 997 + 89) - 0.5f) * 0.035f;
-                    // Extremidades somem na fenda: brilho cai ate a
-                    // cor da fenda nos ultimos ~15 px (sem capsula).
-                    float vanish = 1.0f - 0.97f * std::pow(
-                        jmax(0.0f, (t - 0.60f) / 0.40f), 1.35f);
-                    face *= vanish;
-                    // Ponto de referencia: furo escuro com fio de luz
-                    // inferior, achatado pelo foreshortening.
-                    float ddx = dx, ddy = (py - dotY) / dotSquash;
-                    float dd = std::sqrt(ddx * ddx + ddy * ddy);
-                    float dotMask = smooth01(2.45f, 1.95f, dd);
-                    face = face * (1.0f - dotMask)
-                         + (0.10f + 0.10f * smooth01(0.4f, 2.2f, ddy)) * dotMask
-                               * vanish;
-                    float edge = smooth01(1.06f, 0.97f, std::abs(s));
-                    lum = lum * (1.0f - edge) + face * 0.855f * edge;
-                    alpha = jmax(alpha, edge * inSlot);
-                }
-                auto chan = [&](float tint) {
-                    return (uint8_t)std::round(
-                        jlimit(0.0f, 1.0f, lum * tint + warm * tint) * 255.0f);
-                };
-                ((PixelARGB*)(row + i * bmp.pixelStride))->setARGB(
-                    (uint8_t)std::round(alpha * 255.0f),
-                    chan(1.0f), chan(0.975f), chan(0.93f));  // creme quente
-            }
-        }
+// Hit-test no corpo da peca (ciclo 2 do 3D, correcao do Tito): os
+// bounds sao o quadro do sprite (knob D/0,62, rocker 90x42), bem
+// maiores que o corpo -- com hit retangular, o centro do DECAY caia
+// na roda MOD (bounds sobrepostos, roda por cima) e a borda esquerda
+// do CUTOFF/FILTER ATTACK caia nos rockers filterModOn/keyControl2.
+bool PanelSlider::hitTest(int x, int y) {
+    auto b = getLocalBounds().toFloat();
+    if (disc) {
+        // Disco do corpo (diametro = 0,62 do lado) + 2 px de folga.
+        float r = jmin(b.getWidth(), b.getHeight()) * 0.31f + 2.0f;
+        auto c = b.getCentre();
+        float dx = (float)x - c.x, dy = (float)y - c.y;
+        return dx * dx + dy * dy <= r * r;
     }
-    // Bisel sutil do painel ao redor da fenda + poeira nas bordas.
-    auto slot = Rectangle<float>(cx - slotW / 2.0f, r.getY(), slotW, slotH);
-    g.setColour(Colours::white.withAlpha(0.05f));
-    g.drawRoundedRectangle(slot.expanded(0.8f), 2.5f, 1.0f);
-    g.setColour(Colours::black.withAlpha(0.35f));
-    g.drawRoundedRectangle(slot.expanded(0.2f), 2.5f, 1.0f);
-    g.setOpacity(1.0f);  // drawImage herda o alfa do ultimo setColour
-    g.drawImage(img, r, RectanglePlacement::stretchToFit);
-    for (int i = 0; i < 18; ++i) {
-        bool leftSide = rnd01(seed, 600 + i) > 0.5f;
-        float px = leftSide ? slot.getX() + 0.9f + rnd01(seed, 630 + i) * 1.6f
-                            : slot.getRight() - 0.9f - rnd01(seed, 630 + i) * 1.6f;
-        float py = slot.getY() + rnd01(seed, 660 + i) * slot.getHeight();
-        g.setColour(Colour(0xffc9c2b2).withAlpha(0.05f + 0.05f * rnd01(seed, 690 + i)));
-        g.fillEllipse(px - 0.6f, py - 0.6f, 1.2f, 1.2f);
-    }
-    // Sem tracinhos de centro ao lado da fenda: o original nao tem;
-    // quem marca o centro e o ponto da roda (juiz 3, ciclo 3).
+    // Roda: faixa da fenda (22 px; face ~15, fenda ~22 logicos) e
+    // comprimento da fenda, nao os bounds inteiros. Ciclo 5
+    // (Otto): a faixa e inclinada como a cavidade (paralelogramo
+    // ~4 graus, topo p/ a direita): |x-cx+0,070*(y-cy)| <= 11.
+    // Cruzamento com o DECAY conferido: corpo do DECAY termina em
+    // y logico 542 e o hit da fenda MOD comeca em 546 (601-55),
+    // sem sobreposicao; o centro do DECAY segue acertando decayOn
+    // (editor_test) e a fenda logo abaixo acerta a roda.
+    float dx = (float)x - b.getCentreX();
+    float dy = (float)y - b.getCentreY();
+    return std::abs(dy) <= 55.0f && std::abs(dx + 0.070f * dy) <= 11.0f;
+}
+
+bool PanelSwitch::hitTest(int x, int y) {
+    // Corpo do rocker ciclo 3: ~44x18 (Vera) + moldura; area
+    // clicavel 48x24 (24x48 no vertical), proporcional ao corpo.
+    auto b = getLocalBounds().toFloat();
+    auto body = vertical ? Rectangle<float>(b.getCentreX() - 12.0f,
+                                            b.getCentreY() - 24.0f, 24.0f, 48.0f)
+                         : Rectangle<float>(b.getCentreX() - 24.0f,
+                                            b.getCentreY() - 12.0f, 48.0f, 24.0f);
+    return body.contains((float)x, (float)y);
 }
 
 // Rocker vintage: corpo 45x16 uniforme no painel principal (verticais
@@ -1583,284 +587,124 @@ void PanelLookAndFeel::drawLinearSlider(Graphics& g, int x, int y, int width, in
 // ponto/furo indicador -- o estado e a inclinacao + o "ON" serigrafado.
 // Bounds tem 3 px de folga por lado p/ recesso/sombra (placeSwitch).
 void PanelSwitch::paintButton(Graphics& g, bool highlighted, bool) {
-    auto body = getLocalBounds().toFloat().reduced(3.0f);
+    // Sprite 3D gangorra (Vera, ciclo 5 final; Dora §12): alavanca
+    // dobrada com crista transversal deslocada e vao sob a ponta
+    // levantada. Contrato de frames: frame 0 = primeira ponta
+    // LEVANTADA (esquerda no horizontal, superior no vertical),
+    // frame 1 = segunda levantada (direita/inferior). Bounds =
+    // quadro destino (90x42 / 42x90, ver placeSwitch): corpo
+    // ~44x18 (18x44 no vertical) centrado, sombra no alfa; nenhum
+    // bound/hit muda em relacao ao ciclo 4.
+    // Regra de leitura (Dora §12.3): a ponta levantada aponta p/ o
+    // rotulo da posicao selecionada. Horizontal ligado = frame 1
+    // (direita levantada, "ON" a direita); WHITE (off) = frame 0
+    // superior / PINK (on) = frame 1 inferior; OSC.3 CONTROL e
+    // POWER ("ON" serigrafado EMBAIXO) ligados = frame 1 inferior
+    // via invertRaised (ciclo 5 -- antes liam invertidos).
     bool on = getToggleState();
-    int seed = knobSeed(getComponentID());
-    // Convencao: ligado = metade da direita (horizontal) / de cima
-    // (vertical) saliente, junto ao "ON". Excecao WHITE/PINK
-    // (invertRaised): a metade saliente aponta p/ o nome escolhido --
-    // WHITE (desligado) em cima, PINK (ligado) embaixo (v0.7.1; antes
-    // noisePink=true levantava a metade junto ao rotulo WHITE).
     bool firstRaised = vertical ? on : !on;
     if (invertRaised) firstRaised = !firstRaised;
-    drawRockerBody(g, body, colour, vertical, firstRaised, seed, highlighted);
+    int frame = firstRaised ? 0 : 1;
+    const auto& assets = panelAssets();
+    g.setImageResamplingQuality(Graphics::highResamplingQuality);
+    if (vertical)
+        drawSpriteFrame(g, assets.rocker[spriteColour][1], frame, 2, 84, 180,
+                        getLocalBounds().toFloat());
+    else
+        drawSpriteFrame(g, assets.rocker[spriteColour][0], frame, 2, 180, 84,
+                        getLocalBounds().toFloat());
+    if (highlighted) {
+        g.setColour(Colours::white.withAlpha(0.05f));
+        auto body = getLocalBounds().toFloat();
+        g.fillRoundedRectangle(vertical ? body.reduced(11.5f, 23.0f)
+                                        : body.reduced(23.0f, 11.5f), 2.2f);
+    }
 }
 
 // ------------------------------------------------------------------ teclado
-void DetailedKeyboard::drawWhiteNote(int midiNoteNumber, Graphics& g, Rectangle<float> area,
-                                     bool isDown, bool isOver, Colour, Colour) {
-    // Branco quente quase neutro (docs §3.3), liso e acetinado; ciclo 3:
-    // variacao por tecla e amarelamento ABAIXO do limiar a 100% (juizes
-    // 2/3 viam colunas bege a direita) -- blend maximo ~0,14 em poucas
-    // teclas fixas, desigual dentro da tecla (mancha difusa, nao coluna
-    // uniforme), perceptivel so a 300%. Sem banda cinza uniforme no topo.
-    auto r = area.reduced(0.6f, 0.0f);
-    float warm = noise1(midiNoteNumber * 137 + 41);
-    float tone = noise1(midiNoteNumber * 89 + 7);
-    // Ciclo 4 (juiz 3: degrade vertical identico tecla a tecla =
-    // clones): tom, queda do degrade e posicao do brilho variam por
-    // tecla de forma deterministica e sutil (sem colunas bege).
-    float fall = 0.55f + 0.45f * noise1(midiNoteNumber * 97 + 3);
-    Colour top = Colour(0xfff6f1e4).interpolatedWith(Colour(0xffeae0ca), tone * 0.85f);
-    Colour bottom = Colour(0xffefe7d4).interpolatedWith(Colour(0xffe0d4ba), tone * fall);
-    if (isDown) { top = top.darker(0.10f); bottom = bottom.darker(0.12f); }
-    else if (isOver) { top = top.brighter(0.03f); bottom = bottom.brighter(0.02f); }
-    ColourGradient grad(top, r.getX(), r.getY(), bottom, r.getX(), r.getBottom(), false);
-    grad.addColour(0.55 + 0.30f * noise1(midiNoteNumber * 103 + 5),
-                   top.interpolatedWith(bottom, 0.35f + 0.25f * tone));
-    g.setGradientFill(grad);
-    g.fillRect(r);
-    // Curvatura transversal sutil, deslocada por tecla: centro levemente
-    // mais claro, bordas em sombra macia (tecla real, nao retangulo UI).
-    {
-        float cx = r.getCentreX() + (noise1(midiNoteNumber * 107 + 9) - 0.5f) * r.getWidth() * 0.36f;
-        ColourGradient crown(Colours::white.withAlpha(0.045f + 0.03f * tone), cx, r.getCentreY(),
-                             Colours::white.withAlpha(0.0f), cx + r.getWidth() * 0.62f,
-                             r.getCentreY(), true);
-        g.setGradientFill(crown);
-        g.fillRect(r);
-        ColourGradient edgeL(Colours::black.withAlpha(0.05f), r.getX(), r.getY(),
-                             Colours::black.withAlpha(0.0f), r.getX() + 5.0f, r.getY(), false);
-        g.setGradientFill(edgeL);
-        g.fillRect(r.withWidth(5.0f));
-        ColourGradient edgeR(Colours::black.withAlpha(0.0f), r.getRight() - 6.0f, r.getY(),
-                             Colours::black.withAlpha(0.07f), r.getRight(), r.getY(), false);
-        g.setGradientFill(edgeR);
-        g.fillRect(r.withLeft(r.getRight() - 6.0f));
-    }
+// Teclado transparente sobre as teclas renderizadas do fundo (ciclo 3,
+// medido no fundo novo, cena/fundo 1280x824): feltro y496..506,
+// brancas e pretas visiveis de y508, frente das pretas y637, frente
+// das brancas y734; preta com 20 px de cena = 52% do passo (38,4).
+// Bounds logicos (174,489,1080,268) = fundo x209..1208, y486..734.
+// Comprimento da preta 61% dos bounds (frente fundo ~637) e largura
+// 52% do passo; highlight comeca no topo VISIVEL (whiteTopInset,
+// fundo 508), nao no topo dos bounds sobre o feltro. A faixa de
+// feltro acima das brancas so aceita as pretas: clique ali nao toca
+// branca (hitTest + mouseDownOnKey, criterio do Tito intacto).
+namespace {
+Path keyHighlightShape(Rectangle<float> area, float topInsetY,
+                       float topInsetX, float centreX) {
+    const float taper = 0.976f;  // fundo/frente do teclado (medido)
+    float topY = area.getY() + topInsetY;
+    auto topX = [&](float x) { return centreX + (x - centreX) * taper; };
+    Path shape;
+    shape.startNewSubPath(topX(area.getX() + topInsetX), topY);
+    shape.lineTo(topX(area.getRight() - topInsetX), topY);
+    shape.lineTo(area.getRight(), area.getBottom());
+    shape.lineTo(area.getX(), area.getBottom());
+    shape.closeSubPath();
+    return shape;
+}
+}  // namespace
 
-    // Amarelamento desigual: mancha difusa quente em ~6 teclas fixas,
-    // posicao/tamanho variando por tecla (nunca a tecla inteira).
-    if (warm > 0.75f) {
-        float px = r.getCentreX() + (noise1(midiNoteNumber * 43 + 5) - 0.5f) * r.getWidth() * 0.7f;
-        float py = r.getY() + r.getHeight() * (0.45f + 0.4f * noise1(midiNoteNumber * 47 + 9));
-        float rad = r.getWidth() * (0.9f + 0.7f * noise1(midiNoteNumber * 53 + 3));
-        ColourGradient aged(Colour(0xffe8d9ae).withAlpha(0.10f + 0.05f * warm),
-                            px, py, Colour(0xffe8d9ae).withAlpha(0.0f), px + rad, py, true);
-        g.setGradientFill(aged);
-        g.fillRect(r);
-    }
-    // Polimento de uso: brilho difuso na metade frontal, desigual por tecla.
-    {
-        float px = r.getCentreX() + (noise1(midiNoteNumber * 71 + 3) - 0.5f) * r.getWidth() * 0.5f;
-        float py = r.getY() + r.getHeight() * 0.72f;
-        ColourGradient polish(Colours::white.withAlpha(0.05f), px, py,
-                              Colours::white.withAlpha(0.0f), px + r.getWidth() * 0.7f, py, true);
-        g.setGradientFill(polish);
-        g.fillRect(r);
-    }
-    // Microfissuras capilares em 4 teclas fixas (1-2 por tecla).
-    if (midiNoteNumber == 53 || midiNoteNumber == 62
-        || midiNoteNumber == 67 || midiNoteNumber == 76) {
-        int cracks = midiNoteNumber == 67 ? 2 : 1;
-        for (int i = 0; i < cracks; ++i) {
-            float fx = r.getX() + r.getWidth() * (0.25f + 0.5f * noise1(midiNoteNumber * 17 + i * 31));
-            float fy = r.getY() + r.getHeight() * (0.42f + 0.2f * noise1(midiNoteNumber * 19 + i));
-            float len = r.getHeight() * (0.14f + 0.10f * noise1(midiNoteNumber * 23 + i));
-            g.setColour(Colour(0xff8a7c62).withAlpha(0.08f + 0.04f * noise1(midiNoteNumber + i * 7)));
-            Path crack;
-            crack.startNewSubPath(fx, fy);
-            crack.lineTo(fx + 1.4f, fy + len * 0.45f);
-            crack.lineTo(fx - 0.8f, fy + len);
-            g.strokePath(crack, PathStrokeType(0.7f));
-        }
-    }
-    // Sombra suave no fundo (sob as pretas), variando por tecla, e poeira
-    // discreta na fresta do fundo.
-    float shadeA = 0.07f + 0.05f * noise1(midiNoteNumber * 61 + 13);
-    ColourGradient shade(Colours::black.withAlpha(shadeA), r.getX(), r.getY(),
-                         Colours::black.withAlpha(0.0f), r.getX(), r.getY() + 10.0f, false);
-    g.setGradientFill(shade);
-    g.fillRect(r.withHeight(10.0f));
-    g.setColour(Colour(0xffb8b0a0).withAlpha(0.07f));
-    g.fillRect(r.getX(), r.getY() + 1.0f, r.getWidth(), 1.0f);
-    // Labio frontal: altura varia 4,4-5,6 px por tecla (sem clones),
-    // face levemente mais escura, linha de sombra acima e fio de luz
-    // gasto em trechos desiguais.
-    float lipH = 4.4f + 1.2f * noise1(midiNoteNumber * 109 + 13);
-    g.setColour(Colours::black.withAlpha(0.15f));
-    g.fillRect(r.getX(), r.getBottom() - lipH - 1.0f, r.getWidth(), 1.0f);
-    ColourGradient lip(bottom.darker(0.04f), r.getX(), r.getBottom() - lipH,
-                       bottom.darker(0.12f), r.getX(), r.getBottom(), false);
-    g.setGradientFill(lip);
-    g.fillRect(r.withTop(r.getBottom() - lipH));
-    float wearSeg = 0.30f + 0.45f * noise1(midiNoteNumber * 113 + 17);
-    g.setColour(Colours::white.withAlpha(0.20f));
-    g.fillRect(r.getX() + 1.0f, r.getBottom() - lipH, r.getWidth() * wearSeg, 0.9f);
-    g.setColour(Colours::white.withAlpha(0.11f));
-    g.fillRect(r.getX() + 1.0f + r.getWidth() * (wearSeg + 0.08f), r.getBottom() - lipH,
-               r.getWidth() * (0.90f - wearSeg), 0.9f);
-    // Separador LEGIVEL entre teclas (juiz 3: fracos demais): sulco com
-    // sombra a direita (1,4 px), penumbra e fio claro a esquerda.
-    g.setColour(Colours::black.withAlpha(0.13f));
-    g.fillRect(r.getRight() - 2.6f, r.getY(), 1.2f, r.getHeight());
-    g.setColour(Colours::black.withAlpha(0.38f));
-    g.fillRect(r.getRight() - 1.4f, r.getY(), 1.4f, r.getHeight());
-    g.setColour(Colours::white.withAlpha(0.16f));
-    g.fillRect(r.getX(), r.getY(), 0.9f, r.getHeight());
+bool DetailedKeyboard::hitTest(int x, int y) {
+    if ((float)y >= whiteTopInset) return true;
+    // Feltro acima das brancas: so as pretas (retangulos do JUCE).
+    for (int note = 41; note <= 84; ++note)
+        if (MidiMessage::isMidiNoteBlack(note)
+            && getRectangleForKey(note).contains((float)x, (float)y))
+            return true;
+    return false;
 }
 
-void DetailedKeyboard::drawBlackNote(int midiNoteNumber, Graphics& g, Rectangle<float> area,
-                                     bool isDown, bool isOver, Colour) {
-    // Preta acetinada (docs S7.4), ciclo 4 (juiz 3: retangulo-clone
-    // chapado com risquinhos verticais, sem topo inclinado/chanfro
-    // legivel). Planos distintos: laterais chanfradas com volume,
-    // ombros, TOPO INCLINADO (claro atras, escurecendo ate a aresta
-    // frontal), face frontal trapezoidal alta com aresta gasta.
-    // Variacao deterministica por tecla (tom, largura do chanfro,
-    // altura da frente, brilho, desgaste) -- nenhuma clone a 300%.
-    // Silhueta 21-22 px e comprimento ~60% inalterados.
-    auto r = area;
-    float v1 = noise1(midiNoteNumber * 37 + 5);
-    float v2 = noise1(midiNoteNumber * 41 + 9);
-    float v3 = noise1(midiNoteNumber * 43 + 13);
-    float v4 = noise1(midiNoteNumber * 47 + 17);
-    const float chamfer = 2.7f + 0.9f * v1;        // chanfro lateral
-    const float frontH = 12.5f + 3.0f * v2;        // face frontal
-    float lift = isDown ? 0.06f : 0.0f;
-    float toneK = 0.92f + 0.16f * v3;              // tom individual
-    auto tone = [&](Colour c) {
-        return Colour::fromFloatRGBA(jlimit(0.0f, 1.0f, c.getFloatRed() * toneK),
-                                     jlimit(0.0f, 1.0f, c.getFloatGreen() * toneK),
-                                     jlimit(0.0f, 1.0f, c.getFloatBlue() * (2.0f - toneK) * 0.5f
-                                                              + c.getFloatBlue() * 0.5f),
-                                     1.0f).brighter(lift);
-    };
+bool DetailedKeyboard::mouseDownOnKey(int midiNoteNumber,
+                                      const MouseEvent& e) {
+    // Arrastar/glissar p/ o feltro tambem nao dispara branca.
+    return e.position.y >= whiteTopInset
+           || MidiMessage::isMidiNoteBlack(midiNoteNumber);
+}
 
-    // Sombra projetada macia e curta sobre as brancas.
-    for (int i = 2; i >= 1; --i) {
-        g.setColour(Colours::black.withAlpha(0.10f));
-        g.fillRoundedRectangle(r.translated(1.2f * i, 1.4f * i).withTrimmedTop(8.0f), 3.0f);
-    }
+bool DetailedKeyboard::mouseDraggedToKey(int midiNoteNumber,
+                                         const MouseEvent& e) {
+    return mouseDownOnKey(midiNoteNumber, e);
+}
 
-    // Silhueta: cantos frontais CHANFRADOS a 45 graus (nao arco de UI).
-    const float fc = 3.0f;
-    Path body;
-    body.startNewSubPath(r.getX(), r.getY());
-    body.lineTo(r.getRight(), r.getY());
-    body.lineTo(r.getRight(), r.getBottom() - fc);
-    body.lineTo(r.getRight() - fc, r.getBottom());
-    body.lineTo(r.getX() + fc, r.getBottom());
-    body.lineTo(r.getX(), r.getBottom() - fc);
-    body.closeSubPath();
-    {
+void DetailedKeyboard::drawWhiteNote(int, Graphics& g, Rectangle<float> area,
+                                     bool isDown, bool isOver, Colour, Colour) {
+    if (!isDown && !isOver) return;  // tecla do fundo, sem desenho
+    // Branca visivel comeca whiteTopInset abaixo do topo dos bounds.
+    auto shape = keyHighlightShape(area.reduced(0.6f, 0.0f), whiteTopInset,
+                                   0.0f, (float)getWidth() / 2.0f);
+    if (isDown) {
+        // Pressionada: veu quente + sombra na base (tecla afundada).
+        g.setColour(Colour(0xffffb35c).withAlpha(0.34f));
+        g.fillPath(shape);
         Graphics::ScopedSaveState save(g);
-        g.reduceClipRegion(body);
-
-        // Laterais: secao transversal com volume -- lateral esquerda
-        // recebe luz, direita em sombra (luz de cima-esquerda).
-        ColourGradient side(tone(Colour(0xff17171a)), r.getX(), r.getY(),
-                            tone(Colour(0xff0a0a0c)), r.getRight(), r.getY(), false);
-        side.addColour(chamfer / r.getWidth(), tone(Colour(0xff2e2e34)));
-        side.addColour(0.5, tone(Colour(0xff26262b)));
-        side.addColour(1.0 - chamfer / r.getWidth(), tone(Colour(0xff1a1a1e)));
-        g.setGradientFill(side);
-        g.fillRect(r);
-
-        // Topo inclinado: trapezio que estreita levemente para a
-        // frente (perspectiva da inclinacao), claro atras -> escuro
-        // na aresta frontal. E o plano dominante da tecla.
-        float topBack = chamfer * 0.82f, topFront = chamfer * 1.05f;
-        float frontY = r.getBottom() - frontH;
-        Path top;
-        top.startNewSubPath(r.getX() + topBack, r.getY());
-        top.lineTo(r.getRight() - topBack, r.getY());
-        top.lineTo(r.getRight() - topFront, frontY);
-        top.lineTo(r.getX() + topFront, frontY);
-        top.closeSubPath();
-        ColourGradient topGrad(tone(Colour(0xff3d3d44)), r.getX(), r.getY(),
-                               tone(Colour(0xff212126)), r.getX(), frontY, false);
-        topGrad.addColour(0.45, tone(Colour(0xff313138)));
-        if (isOver && !isDown) topGrad.addColour(0.25, tone(Colour(0xff45454d)));
-        g.setGradientFill(topGrad);
-        g.fillPath(top);
-        // Curvatura transversal do topo: faixa de brilho longitudinal
-        // deslocada e desigual por tecla.
-        float sheenX = r.getCentreX() - r.getWidth() * (0.06f + 0.18f * v4);
-        ColourGradient sheen(Colours::white.withAlpha(0.05f + 0.045f * v1),
-                             sheenX, r.getY(), Colours::white.withAlpha(0.0f),
-                             sheenX + r.getWidth() * (0.42f + 0.2f * v2), r.getY(), true);
-        g.setGradientFill(sheen);
-        g.fillRect(r.withHeight(r.getHeight() - frontH));
-        // Ombros: fio de luz no ombro esquerdo em trecho parcial e
-        // sombra no ombro direito -- separa topo de lateral.
-        float segY = r.getY() + r.getHeight() * (0.16f + 0.30f * v2);
-        g.setColour(Colours::white.withAlpha(0.09f + 0.04f * v3));
-        g.drawLine(r.getX() + topBack + 0.4f, segY,
-                   r.getX() + topFront + 0.7f, segY + r.getHeight() * (0.16f + 0.12f * v4), 0.9f);
-        g.setColour(Colours::black.withAlpha(0.30f));
-        g.drawLine(r.getRight() - topBack - 0.3f, r.getY() + 2.0f,
-                   r.getRight() - topFront - 0.3f, frontY - 1.0f, 0.9f);
-
-        // Face frontal trapezoidal: abre do topo para a silhueta,
-        // gradiente proprio (mais escura que o topo, luz rasante).
-        Path front;
-        front.startNewSubPath(r.getX() + topFront, frontY);
-        front.lineTo(r.getRight() - topFront, frontY);
-        front.lineTo(r.getRight() - 0.4f, r.getBottom() - fc * 0.8f);
-        front.lineTo(r.getRight() - fc, r.getBottom());
-        front.lineTo(r.getX() + fc, r.getBottom());
-        front.lineTo(r.getX() + 0.4f, r.getBottom() - fc * 0.8f);
-        front.closeSubPath();
-        ColourGradient frontGrad(tone(Colour(0xff34343a)), r.getX(), frontY,
-                                 tone(Colour(0xff101013)), r.getX(), r.getBottom(), false);
-        frontGrad.addColour(0.35, tone(Colour(0xff26262c)));
-        g.setGradientFill(frontGrad);
-        g.fillPath(front);
-        // Aresta frontal (topo x frente) gasta pelo dedo: fio de luz
-        // em trechos com falha, posicao/largura por tecla.
-        float ex0 = r.getX() + topFront + 0.6f, ex1 = r.getRight() - topFront - 0.6f;
-        float gap = 0.28f + 0.4f * v4;
-        g.setColour(Colour(0xffc8c4ba).withAlpha(0.20f + 0.08f * v1));
-        g.fillRect(ex0, frontY, (ex1 - ex0) * gap, 1.1f);
-        g.setColour(Colour(0xffc8c4ba).withAlpha(0.10f + 0.06f * v2));
-        g.fillRect(ex0 + (ex1 - ex0) * (gap + 0.16f), frontY,
-                   (ex1 - ex0) * (0.84f - gap), 1.1f);
-        // Chanfros frontais laterais pegando luz (esquerda) / sombra.
-        g.setColour(Colours::white.withAlpha(0.10f));
-        g.drawLine(r.getX() + 0.6f, r.getBottom() - fc - 2.0f,
-                   r.getX() + fc + 0.4f, r.getBottom() - 0.6f, 0.9f);
-        g.setColour(Colours::black.withAlpha(0.35f));
-        g.drawLine(r.getRight() - 0.6f, r.getBottom() - fc - 2.0f,
-                   r.getRight() - fc - 0.4f, r.getBottom() - 0.6f, 0.9f);
-        ColourGradient baseShade(Colours::black.withAlpha(0.0f), r.getX(), r.getBottom() - 4.0f,
-                                 Colours::black.withAlpha(0.38f), r.getX(), r.getBottom(), false);
-        g.setGradientFill(baseShade);
-        g.fillRect(r.withTop(r.getBottom() - 4.0f));
-
-        // Polimento desigual e microarranhao curto DIAGONAL em algumas
-        // teclas (nunca risquinhos verticais desenhados).
-        float polishA = 0.035f + 0.045f * noise1(midiNoteNumber * 91 + 7);
-        ColourGradient polish(Colours::white.withAlpha(polishA),
-                              r.getCentreX() + (v3 - 0.5f) * 6.0f,
-                              r.getY() + r.getHeight() * (0.30f + 0.25f * v1),
-                              Colours::white.withAlpha(0.0f), r.getCentreX(),
-                              r.getY() + r.getHeight() * 0.90f, true);
-        g.setGradientFill(polish);
-        g.fillRect(r);
-        if (noise1(midiNoteNumber * 53 + 19) > 0.45f) {
-            float sx = r.getX() + (0.26f + 0.42f * noise1(midiNoteNumber * 59)) * r.getWidth();
-            float sy = r.getY() + (0.18f + 0.5f * noise1(midiNoteNumber * 61)) * r.getHeight();
-            float dx = 2.5f + 3.0f * noise1(midiNoteNumber * 67);
-            g.setColour(Colour(0xffd8d4cc).withAlpha(0.05f + 0.04f * noise1(midiNoteNumber * 71)));
-            Path scratch;
-            scratch.startNewSubPath(sx, sy);
-            scratch.quadraticTo(sx + dx * 0.6f, sy + 3.0f, sx + dx, sy + 6.5f);
-            g.strokePath(scratch, PathStrokeType(0.7f));
-        }
+        g.reduceClipRegion(shape);
+        ColourGradient shade(Colours::black.withAlpha(0.0f), 0.0f,
+                             area.getBottom() - 26.0f,
+                             Colours::black.withAlpha(0.30f), 0.0f,
+                             area.getBottom(), false);
+        g.setGradientFill(shade);
+        g.fillRect(area);
+    } else {
+        g.setColour(Colour(0xffffe2b0).withAlpha(0.16f));
+        g.fillPath(shape);
     }
-    g.setColour(Colours::black.withAlpha(0.42f));
-    g.strokePath(body, PathStrokeType(0.8f));
+}
+
+void DetailedKeyboard::drawBlackNote(int, Graphics& g, Rectangle<float> area,
+                                     bool isDown, bool isOver, Colour) {
+    if (!isDown && !isOver) return;
+    // Preta nova: largura ~constante (20 px de cena no topo e na
+    // frente, frente quase vertical sem pa); highlight do topo
+    // visivel (abaixo do feltro) a frente, inset minimo.
+    auto shape = keyHighlightShape(area.reduced(0.4f, 0.0f), whiteTopInset,
+                                   0.2f, (float)getWidth() / 2.0f);
+    g.setColour(isDown ? Colour(0xffffb35c).withAlpha(0.42f)
+                       : Colour(0xffffe2b0).withAlpha(0.20f));
+    g.fillPath(shape);
 }
 
 // ------------------------------------------------------------------ editor
@@ -1873,15 +717,17 @@ MrMEditor::MrMEditor(MrMProcessor& p)
     // fixo, desenho nitido e hit-testing correto em qualquer tamanho.
     canvas.onPaint = [this](Graphics& g) { paintScene(g); };
     panel.onPaint = [this](Graphics& g) { paintPanel(g); };
-    lightOverlay.onPaint = [this](Graphics& g) { paintLightOverlay(g); };
-    lightOverlay.setInterceptsMouseClicks(false, false);
     canvas.setBounds(0, 0, kLogicalWidth, kLogicalHeight);
-    panel.setBounds(kPanelX, kPanelY, kLogicalWidth, kPanelHeight);
-    panel.setTransform(AffineTransform::scale((float)kPanelScale));
-    lightOverlay.setBounds(0, kBarHeight, kLogicalWidth,
-                           kLogicalHeight - kBarHeight);
+    // Painel logico 1280x760 escalado a 0,925 em (48,70) do canvas:
+    // ponto logico (x,y) -> canvas (48 + 0,925x, 70 + 0,925y), o
+    // contrato de alinhamento do fundo 3D. Bounds na origem e a
+    // translacao dentro da transform: com bounds em (48,70) + scale,
+    // o JUCE escalaria tambem o offset (0,925*(48+x)) e tudo cairia
+    // ~4-5 px acima/a esquerda das ancoras do fundo.
+    panel.setBounds(0, 0, kLogicalWidth, kPanelHeight);
+    panel.setTransform(AffineTransform::scale((float)kPanelScale)
+                           .translated((float)kPanelX, (float)kPanelY));
     canvas.addAndMakeVisible(panel);
-    canvas.addAndMakeVisible(lightOverlay);
     addAndMakeVisible(canvas);
     setResizable(true, true);
     if (auto* bounds = getConstrainer()) {
@@ -1940,12 +786,24 @@ MrMEditor::MrMEditor(MrMProcessor& p)
     mainVolumeKnob = &addKnob("volume", "VOLUME");
     addSwitch("mainOn", "MAIN\nOUTPUT", kSwitchBlue);
     addSwitch("a440", "A-440", kSwitchBlue);
-    phonesKnob = &addKnob("volumePhones", "VOLUME");
+    // Ciclo 5: o knob VOLUME do PHONES (decorativo) virou REVERB
+    // de mola (reverbMix, padrao 0 = bypass exato; docs/
+    // ciclo5-reverb.md). Mesma posicao/escala 0-10/variante B.
+    reverbKnob = &addKnob("reverbMix", "REVERB");
+    reverbKnob->slider.setTooltip(String::fromUTF8(
+        "Reverb de mola (tanque tipo amplificador) — 0 = desligado "
+        "(bypass, som original); padrao 0, inclusive ao carregar "
+        "preset de fabrica ou estado antigo."));
     addSwitch("power", "POWER", kSwitchBlack);
     addSwitch("glideOn", "GLIDE", kSwitchWhite);
     addSwitch("decayOn", "DECAY", kSwitchWhite);
 
-    switchById["noisePink"]->button->invertRaised = true;  // ver PanelSwitch
+    // Verticais cuja ponta levantada do ON e a INFERIOR (Dora
+    // §12.3): WHITE/PINK (PINK embaixo) e, desde o ciclo 5,
+    // OSC.3 CONTROL e POWER ("ON" serigrafado embaixo dos dois).
+    switchById["noisePink"]->button->invertRaised = true;
+    switchById["osc3Control"]->button->invertRaised = true;
+    switchById["power"]->button->invertRaised = true;
 
     // Rodas pitch/mod (v0.7.1): sem snap p/ o mouse (clique nao salta o
     // valor), sensibilidade ~110 px p/ a faixa inteira, pitch sem scroll
@@ -1978,6 +836,7 @@ MrMEditor::MrMEditor(MrMProcessor& p)
     for (auto* l : {&pitchLabel, &modLabel}) {
         l->setJustificationType(Justification::centred);
         l->setFont(font(8.5f));
+        l->setInterceptsMouseClicks(false, false);
         panel.addAndMakeVisible(*l);
     }
 
@@ -1986,6 +845,12 @@ MrMEditor::MrMEditor(MrMProcessor& p)
     for (int i = 0; i < 3; ++i) {
         modeButtons[i].setButtonText(modeNames[i]);
         modeButtons[i].setClickingTogglesState(true);
+        // Ciclo 4 (Gabriel): MODE nao e on/off -- botao com luz.
+        // Texto creme no aceso, cinza quente no apagado (Vera).
+        modeButtons[i].setColour(TextButton::textColourOffId,
+                                 Colour(0xffa2937f).withAlpha(0.95f));
+        modeButtons[i].setColour(TextButton::textColourOnId,
+                                 Colour(0xfff8f2e2));
         modeButtons[i].setRadioGroupId(101);
         modeButtons[i].onClick = [this, i] {
             if (auto* param = processor.apvts.getParameter("mode")) {
@@ -2000,6 +865,7 @@ MrMEditor::MrMEditor(MrMProcessor& p)
     for (auto* l : {&modeLabel}) {
         l->setFont(font(8.5f));
         l->setColour(Label::textColourId, kCream);
+        l->setInterceptsMouseClicks(false, false);
         panel.addAndMakeVisible(*l);
     }
     // Todos os parametros: mode/power p/ refresh pontual, qualquer um
@@ -2012,18 +878,24 @@ MrMEditor::MrMEditor(MrMProcessor& p)
 
     keyboard.setAvailableRange(41, 84);  // 44 teclas, como o original
     keyboard.setKeyWidth(1080.0f / 26.0f);  // passo da branca 41,5 px (§7.2)
-    // Pretas (docs §7.4, ciclo 3): comprimento 60,5% da branca e
-    // silhueta ~21,8 px (52,5% do passo de 41,5) incluindo chanfros --
-    // o ciclo 2 media 23-24 px / ~65% contando sombra e contorno.
-    keyboard.setBlackNoteLengthProportion(0.605f);
-    keyboard.setBlackNoteWidthProportion(0.525f);
-    keyboard.setColour(MidiKeyboardComponent::whiteNoteColourId, Colour(0xffefede8));
-    keyboard.setColour(MidiKeyboardComponent::blackNoteColourId, Colour(0xff111111));
-    keyboard.setColour(MidiKeyboardComponent::keySeparatorLineColourId, Colour(0xffa79c86));
+    // Teclado transparente sobre o fundo 3D (ciclo 3): bounds do
+    // feltro (fundo y486) a frente das brancas (fundo y734); pretas
+    // com 61% do comprimento (frente fundo ~637) e 52% do passo de
+    // largura (20 px de cena, medido). So highlight e desenhado;
+    // clique continua tocando, menos no feltro acima das brancas
+    // (DetailedKeyboard).
+    keyboard.setBlackNoteLengthProportion(0.61f);
+    keyboard.setBlackNoteWidthProportion(0.52f);
+    keyboard.setColour(MidiKeyboardComponent::whiteNoteColourId, Colours::transparentBlack);
+    keyboard.setColour(MidiKeyboardComponent::blackNoteColourId, Colours::transparentBlack);
+    keyboard.setColour(MidiKeyboardComponent::keySeparatorLineColourId, Colours::transparentBlack);
+    keyboard.setOpaque(false);
     // Clique com velocity fixa e previsivel (1.0), sem depender da
     // posicao do mouse na tecla (rodada C).
     keyboard.setVelocity(1.0f, false);
     panel.addAndMakeVisible(keyboard);
+    switchById["glideOn"]->button->toFront(false);
+    switchById["decayOn"]->button->toFront(false);
     for (auto* wheel : {&pitchWheel, &modWheel}) {
         wheel->setColour(Slider::thumbColourId, kOrange);
         wheel->setColour(Slider::trackColourId, Colour(0xff555555));
@@ -2052,7 +924,7 @@ MrMEditor::MrMEditor(MrMProcessor& p)
               [this] { exportPreset(); });
     barButton(importPresetButton, "barImport", "Importar",
               [this] { importPreset(); });
-    barButton(updateButton, "barUpdate", "Check for Updates",
+    barButton(updateButton, "barUpdate", String::fromUTF8("Verificar atualiza\u00e7\u00f5es"),
               [this] { checkForUpdates(); });
     updateButton.setTooltip(String::fromUTF8(
         "Verifica se ha uma versao nova no GitHub (so ao clicar)"));
@@ -2103,7 +975,7 @@ void MrMEditor::handlePendingParameterChanges() {
     paramCallbackQueued.store(false);
     int pendingFlags = pendingParamFlags.exchange(0);
     if (pendingFlags & 1) refreshSegmented();
-    if (pendingFlags & 2) panel.repaint(1218, 189, 22, 22);  // piloto POWER
+    if (pendingFlags & 2) panel.repaint(1215, 185, 28, 30);  // piloto POWER (sprite 24x24)
     if (pendingFlags & 4) refreshModifiedState();
 }
 
@@ -2143,6 +1015,7 @@ MrMEditor::Knob& MrMEditor::addKnob(const char* id, const String& label) {
     auto k = std::make_unique<Knob>();
     k->id = id;
     k->slider.setComponentID(id);
+    k->slider.disc = true;  // hit-test no disco do corpo
     k->slider.setSliderStyle(Slider::RotaryHorizontalVerticalDrag);
     k->slider.setTextBoxStyle(Slider::NoTextBox, false, 0, 0);
     // Seletores giram ~210 graus (LO a esquerda, 2' a direita, como no
@@ -2157,10 +1030,11 @@ MrMEditor::Knob& MrMEditor::addKnob(const char* id, const String& label) {
     k->slider.setVelocityModeParameters(0.30, 0.0, 1);
     k->title.setText(label, dontSendNotification);
     k->title.setJustificationType(Justification::centred);
-    auto titleFont = font(label.length() >= 12 ? 8.0f : 8.5f);
+    auto titleFont = font(label.length() >= 12 ? 8.5f : 9.0f);
     titleFont.setExtraKerningFactor(0.03f);
     k->title.setFont(titleFont);
-    k->title.setColour(Label::textColourId, kCream.withAlpha(0.94f));
+    k->title.setColour(Label::textColourId, kCream.withAlpha(0.98f));
+    k->title.setInterceptsMouseClicks(false, false);
     panel.addAndMakeVisible(k->slider);
     panel.addAndMakeVisible(k->title);
     k->attachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(
@@ -2174,14 +1048,18 @@ MrMEditor::Knob& MrMEditor::addKnob(const char* id, const String& label) {
 MrMEditor::Switch& MrMEditor::addSwitch(const char* id, const String& label, Colour colour) {
     auto s = std::make_unique<Switch>();
     s->button = std::make_unique<PanelSwitch>(colour);
+    s->button->spriteColour = colour == kOrange ? 0
+                              : colour == kSwitchBlue ? 1
+                              : colour == kSwitchWhite ? 2 : 3;
     s->button->setComponentID(id);  // semente fixa do desgaste
     s->title.setText(label, dontSendNotification);
     s->title.setJustificationType(Justification::centred);
     // Serigrafia do original: caixa alta pequena, peso regular (sem bold).
-    auto titleFont = font(label.containsChar('\n') ? 7.2f : 8.0f);
+    auto titleFont = font(label.containsChar('\n') ? 7.5f : 8.5f);
     titleFont.setExtraKerningFactor(0.03f);
     s->title.setFont(titleFont);
-    s->title.setColour(Label::textColourId, kCream.withAlpha(0.92f));
+    s->title.setColour(Label::textColourId, kCream.withAlpha(0.97f));
+    s->title.setInterceptsMouseClicks(false, false);
     panel.addAndMakeVisible(*s->button);
     panel.addAndMakeVisible(s->title);
     s->attachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(
@@ -2206,20 +1084,25 @@ void MrMEditor::placeKnob(Knob& k, int cx, int cy, int diameter) {
             tw = jmax(tw, GlyphArrangement::getStringWidth(k.title.getFont(), line));
         int cellW = jlimit(30, 118, (int)std::ceil(tw * 1.12f) + 10);  // +kerning do rotulo
         int titleH = twoLines ? 22 : 11;
-        int titleTop = twoLines ? cy - 59 : (selector ? cy - 52 : cy - 49);
+        int titleTop = twoLines ? cy - 59 : (selector ? cy - 50 : cy - 49);
         k.title.setBounds(cx - cellW / 2, titleTop, cellW, titleH);
     }
-    // Bounds com folga de 6 px por lado para sombra/desgaste; a escala
-    // serigrafada e desenhada no paint() do editor, sem clip do slider.
-    k.slider.setBounds(cx - diameter / 2 - 6, cy - diameter / 2 - 6, diameter + 12, diameter + 12);
+    // Bounds = quadro destino do filmstrip (lado D/0,62, contrato da
+    // Vera): corpo de diametro D centrado, sombra no alfa ao redor.
+    // A escala serigrafada e desenhada no paint() do editor.
+    int side = (int)std::round(diameter / 0.62);
+    k.slider.setBounds(cx - side / 2, cy - side / 2, side, side);
     placements.push_back({k.id, cx, cy, diameter});
 }
 
 void MrMEditor::placeSwitch(Switch& s, int cx, int cy, bool vertical, int w, int h) {
     s.button->vertical = vertical;
-    // Bounds com 3 px de folga por lado: o corpo do rocker continua w x h
-    // no mesmo centro (contrato do agente 3); a folga e p/ recesso/sombra.
-    s.button->setBounds(cx - w / 2 - 3, cy - h / 2 - 3, w + 6, h + 6);
+    // Bounds = quadro destino do sprite (90x42 horizontal, 42x90
+    // vertical, contrato da Vera p/ corpo ~44x19): corpo w x h no
+    // mesmo centro, moldura/sombra no alfa ao redor. O clique e so
+    // no corpo (PanelSwitch::hitTest).
+    int bw = vertical ? 42 : 90, bh = vertical ? 90 : 42;
+    s.button->setBounds(cx - bw / 2, cy - bh / 2, bw, bh);
     // Padrao: nome acima do switch (2 linhas quando o rotulo tem \n),
     // largura medida no texto.
     bool twoLines = s.title.getText().containsChar('\n');
@@ -2244,8 +1127,8 @@ void MrMEditor::layoutPanel() {
     // para caber divisoria + LOUDNESS CONTOUR de MODIFIERS); titulos de
     // secao na base (y=342). Respiros do §7.5 conferidos par a par.
     const int row1 = 114, row2 = 202, row3 = 304;
-    const int kFreq = 51, kSel = 46, kCont = 40;
-    const int kRockerW = 45, kRockerH = 16;  // uniforme no painel (§7.5)
+    const int kFreq = 55, kSel = 50, kCont = 44;  // v0.7.2: knobs do Exemplo 1
+    const int kRockerW = 44, kRockerH = 19;  // corpo ciclo 2 (Vera)
 
     // Controllers (26..195)
     placeKnob(*knobById["tune"], 80, row1, kCont);
@@ -2271,17 +1154,17 @@ void MrMEditor::layoutPanel() {
     placeKnob(*knobById["range3"], 260, row3, kSel);
     placeKnob(*knobById["detune3"], 342, row3, kFreq);
     placeKnob(*knobById["wave3"], 424, row3, kSel);
-    placeSwitch(*switchById["osc3Control"], 208, row3, true, 16, 45);
-    switchById["osc3Control"]->title.setFont(font(7.0f));
-    switchById["osc3Control"]->title.setBounds(182, row3 - 52, 70, 22);
+    placeSwitch(*switchById["osc3Control"], 208, row3, true, 19, 44);
+    switchById["osc3Control"]->title.setFont(font(7.5f));
+    switchById["osc3Control"]->title.setBounds(182, row3 - 54, 70, 22);
 
     // Mixer (466..784): VOLUME cx=545, rockers cx=625, EXTERNAL/NOISE
     // cx=700, WHITE/PINK vertical cx=762, OVERLOAD (paint) a direita do
     // EXTERNAL INPUT VOLUME. Bandas y=114/158/202/246/304.
     auto mixerOn = [&](const char* id, int cy) {
         placeSwitch(*switchById[id], 625, cy, false, kRockerW, kRockerH);
-        switchById[id]->title.setFont(font(7.5f));
-        switchById[id]->title.setBounds(617, cy + 10, 30, 10);
+        switchById[id]->title.setFont(font(8.0f));
+        switchById[id]->title.setBounds(617, cy + 11, 30, 10);
         switchById[id]->title.setJustificationType(Justification::centredRight);
     };
     placeKnob(*knobById["level1"], 545, row1, kCont);
@@ -2294,14 +1177,19 @@ void MrMEditor::layoutPanel() {
     mixerOn("noiseOn", 246);
     placeKnob(*knobById["level3"], 545, row3, kCont);
     mixerOn("on3", row3);
-    placeSwitch(*switchById["noisePink"], 762, 246, true, 16, 45);
-    switchById["noisePink"]->title.setFont(font(8.0f));
-    switchById["noisePink"]->title.setBounds(742, 208, 40, 11);  // centrado no rocker
+    placeSwitch(*switchById["noisePink"], 762, 246, true, 19, 44);
+    switchById["noisePink"]->title.setFont(font(8.5f));
+    switchById["noisePink"]->title.setBounds(740, 206, 44, 12);  // centrado no rocker
 
     // Modifiers (784..1055): coluninha de rockers laranja a esquerda
     // (cx=819, dentro dos 271 px), knobs cx=877/946/1015 (passo 69).
     placeKnob(*knobById["cutoff"], 877, row1, kCont);
     placeKnob(*knobById["emphasis"], 946, row1, kCont);
+    // Ciclo 3 (Severa ciclo 2, P0-8): EMPHASIS na mesma hierarquia
+    // dos vizinhos de duas linhas (8,5 px, como CUTOFF FREQUENCY e
+    // AMOUNT OF CONTOUR) e sem descer sobre a escala; o subtitulo
+    // FILTER subiu p/ a faixa livre da placa nova (topo fundo y67).
+    knobById["emphasis"]->title.setFont(font(8.5f));
     placeKnob(*knobById["contour"], 1015, row1, kCont);
     placeKnob(*knobById["fAttack"], 877, row2, kCont);
     placeKnob(*knobById["fDecay"], 946, row2, kCont);
@@ -2311,7 +1199,7 @@ void MrMEditor::layoutPanel() {
     placeKnob(*knobById["aSustain"], 1015, row3, kCont);
     auto modRocker = [&](const char* id, int cy, int titleTop, int titleH) {
         placeSwitch(*switchById[id], 819, cy, false, kRockerW, kRockerH);
-        switchById[id]->title.setFont(font(7.0f));
+        switchById[id]->title.setFont(font(7.5f));
         switchById[id]->title.setBounds(783, titleTop, 72, titleH);
     };
     modRocker("filterModOn", 110, 72, 22);
@@ -2327,15 +1215,16 @@ void MrMEditor::layoutPanel() {
         sw.title.setBounds(782, (id[10] == '1' ? 168 : 214) - 6, 16, 11);
     }
 
-    // Output (1055..1205) + faixa do POWER (1205..1253): VOLUME cx=1100,
-    // MAIN OUTPUT/PHONES cx=1168, piloto + rocker preto VERTICAL cx=1229.
+    // Output (1055..1205) + faixa do POWER (1205..1253): VOLUME e
+    // REVERB cx=1100, MAIN OUTPUT/jack PHONES cx=1168, piloto +
+    // rocker preto VERTICAL cx=1229.
     if (mainVolumeKnob != nullptr) placeKnob(*mainVolumeKnob, 1100, row1, kCont);
     placeSwitch(*switchById["mainOn"], 1168, row1, false, kRockerW, kRockerH);
     placeSwitch(*switchById["a440"], 1145, 190, false, kRockerW, kRockerH);
-    if (phonesKnob != nullptr) placeKnob(*phonesKnob, 1100, 278, kCont);
-    placeSwitch(*switchById["power"], 1229, 258, true, 16, 45);
-    switchById["power"]->title.setFont(font(8.0f));
-    switchById["power"]->title.setBounds(1209, 216, 40, 11);
+    if (reverbKnob != nullptr) placeKnob(*reverbKnob, 1100, 278, kCont);
+    placeSwitch(*switchById["power"], 1229, 258, true, 19, 44);
+    switchById["power"]->title.setFont(font(8.5f));
+    switchById["power"]->title.setBounds(1207, 214, 44, 12);
 
     // Painel esquerdo do teclado (26..174, 148 px; docs §7.1/§7.2):
     // GLIDE/DECAY empilhados a direita (rockers brancos 45x16 como os
@@ -2343,17 +1232,38 @@ void MrMEditor::layoutPanel() {
     // rotulo entre o jack e o rocker, jacks em cx=52, cy=518/550) e
     // rodas PITCH/MOD. com
     // centros em +58/+119 px, fenda 20x118 (face ~13 px).
-    placeSwitch(*switchById["glideOn"], 140, 518, false, kRockerW, kRockerH);
-    switchById["glideOn"]->title.setBounds(68, 512, 42, 12);
-    placeSwitch(*switchById["decayOn"], 140, 550, false, kRockerW, kRockerH);
-    switchById["decayOn"]->title.setBounds(68, 544, 42, 12);
-    pitchWheel.setBounds(70, 577, 28, 118);   // centro 84 = painel+58
-    modWheel.setBounds(131, 577, 28, 118);    // centro 145 = painel+119
-    pitchLabel.setBounds(52, 698, 64, 12);
-    modLabel.setBounds(113, 698, 64, 12);
+    // Centros alinhados aos jacks do fundo (logico y509/542): com o
+    // corpo de 19 e as rodas nas fendas novas, o rotulo DECAY nao
+    // pode ficar sob o topo da roda PITCH (ciclo 2).
+    // Ciclo 3: par subiu (504/530) p/ o corpo do DECAY nao invadir
+    // o topo da fenda MOD do fundo novo (bezel fundo y535; corpo do
+    // DECAY termina fundo ~532) sem apertar o par (gap de 7 px
+    // logicos entre corpos) nem quebrar o hit-test aprovado: centro
+    // do DECAY continua acertando decayOn e a roda MOD continua
+    // clicavel abaixo (hit da fenda comeca em y logico 546).
+    placeSwitch(*switchById["glideOn"], 140, 504, false, kRockerW, kRockerH);
+    switchById["glideOn"]->title.setBounds(68, 498, 42, 12);
+    placeSwitch(*switchById["decayOn"], 140, 530, false, kRockerW, kRockerH);
+    switchById["decayOn"]->title.setBounds(68, 524, 42, 12);
+    // Fendas do fundo (medidas pelo Otto, ciclo 5): cavidade e um
+    // paralelogramo inclinado ~4 graus; com o shear do sprite, o
+    // centro da face assenta com +1,3 px logico em x em relacao ao
+    // ciclo 4: centros logicos (81,3,601) e (141,3,601). Bounds
+    // inteiros 28x118 dos centros antigos (80/140) + translacao
+    // fracionaria de 1,3 px (setTransform): pintura, hit-test
+    // inclinado e arrasto acompanham o centro exato, sem alargar
+    // bounds nem mexer no desenho aprovado da roda.
+    pitchWheel.setBounds(66, 542, 28, 118);   // centro (80,601)
+    modWheel.setBounds(126, 542, 28, 118);    // centro (140,601)
+    pitchWheel.setTransform(AffineTransform::translation(1.3f, 0.0f));
+    modWheel.setTransform(AffineTransform::translation(1.3f, 0.0f));
+    pitchLabel.setBounds(49, 676, 64, 12);    // centro ~81
+    modLabel.setBounds(109, 676, 64, 12);     // centro ~141
 
-    // Teclas (174..1254, 1080 px): passo da branca 41,5 px.
-    keyboard.setBounds(174, 490, 1080, 232);
+    // Teclas (174..1254, 1080 px): passo da branca 41,5 px. Bounds
+    // do topo das pretas (y logico 489 = cena 486) a frente das
+    // brancas (757 = cena 734); brancas visiveis de 515 (cena 510).
+    keyboard.setBounds(174, 489, 1080, 268);
 }
 
 
@@ -2393,129 +1303,59 @@ void MrMEditor::layoutBar() {
 void MrMEditor::paintScene(Graphics& g) {
     // Barra superior (36 px logicos): faixa de madeira escura com
     // botoes grafite discretos -- presets a esquerda, Check for
-    // Updates a direita, combinando com o gabinete novo.
-    drawWood(g, Rectangle<float>(0.0f, 0.0f, (float)kLogicalWidth,
-                                 (float)kBarHeight), false);
-    g.setColour(Colours::black.withAlpha(0.38f));
-    g.fillRect(0, 0, kLogicalWidth, kBarHeight);
+    // Updates a direita, combinando com o gabinete 3D (grafite/
+    // madeira, mesma luz quente).
+    // Ciclo 3: barra no gradiente radial quente do estudio novo
+    // (Otto/Luzia: centro #51443D -> bordas #2E2520, laterais medidas
+    // #372A21/#32271F) -- sem veio de madeira vazando atras dos
+    // campos (Severa ciclo 2) e sem cortar a testeira, que comeca
+    // inteira abaixo da barra. Gradiente horizontal simetrico
+    // (centro claro) + leve queda vertical.
+    {
+        // Ciclo 4: barra discreta combinando com o fundo
+        // cinematografico (Luzia: poca quente #5C4736 -> borda
+        // #2E231B, vinheta 22%): mesmo radial, um passo mais
+        // escuro que a cena p/ nao cortar o objeto (Severa P0-7).
+        ColourGradient grad(Colour(0xff2b211a), 0.0f, 0.0f,
+                            Colour(0xff2b211a), (float)kLogicalWidth, 0.0f,
+                            false);
+        grad.addColour(0.485, Colour(0xff433325));
+        g.setGradientFill(grad);
+        g.fillRect(0, 0, kLogicalWidth, kBarHeight);
+        ColourGradient shade(Colours::black.withAlpha(0.0f), 0.0f, 0.0f,
+                             Colours::black.withAlpha(0.22f), 0.0f,
+                             (float)kBarHeight, false);
+        g.setGradientFill(shade);
+        g.fillRect(0, 0, kLogicalWidth, kBarHeight);
+    }
     g.setColour(Colours::black.withAlpha(0.65f));
     g.fillRect(0, kBarHeight - 1, kLogicalWidth, 1);
-    g.setColour(Colour(0xffe8c288).withAlpha(0.16f));
+    g.setColour(Colour(0xffe8c288).withAlpha(0.08f));
     g.fillRect(0, kBarHeight - 2, kLogicalWidth, 1);
-    g.setColour(kCream.withAlpha(0.55f));
+    g.setColour(kCream.withAlpha(0.58f));
     auto f = font(11.0f);
     f.setExtraKerningFactor(0.08f);
     g.setFont(f);
     g.drawText("PRESETS", 830, 11, 120, 14, Justification::centred);
 
-    // --- Cena do gabinete (visual novo v0.7.1, mockup do Gabriel) ---
-    // Perspectiva SIMULADA: fundo escuro quente com vinheta, silhueta
-    // trapezoidal do gabinete (mais larga embaixo, como visto de cima),
-    // tampo com reflexo, laterais que alargam p/ a frente e trilho
-    // frontal espesso. O painel logico (componente filho, escalado)
-    // entra por cima; controles/hitboxes seguem retangulares e
-    // alinhados ao desenho -- sem warp, que borraria a serigrafia.
-    const float sceneTop = (float)kBarHeight;
-    {
-        ColourGradient backdrop(Colour(0xff3d3833), 640.0f, sceneTop,
-                                Colour(0xff161210), 640.0f,
-                                (float)kLogicalHeight, false);
-        g.setGradientFill(backdrop);
-        g.fillRect(0.0f, sceneTop, (float)kLogicalWidth,
-                   (float)(kLogicalHeight - kBarHeight));
-        // Halo quente atras do gabinete (uma fonte de luz, alto-esquerda).
-        ColourGradient halo(Colour(0xffffd9a0).withAlpha(0.10f), 430.0f, 120.0f,
-                            Colour(0xffffd9a0).withAlpha(0.0f), 430.0f, 760.0f,
-                            true);
-        g.setGradientFill(halo);
-        g.fillRect(0.0f, sceneTop, (float)kLogicalWidth,
-                   (float)(kLogicalHeight - kBarHeight));
+    // --- Cena 3D: fundo renderizado (Otto/Luzia) como base ---
+    // Imagem 2560x1648 = 2x da cena logica 1280x824 abaixo da barra:
+    // gabinete, painel limpo com divisorias, faixa com plaqueta em
+    // branco, painel esquerdo com fendas/jacks e teclado completo.
+    // Serigrafia, controles (sprites) e texto da plaqueta entram por
+    // cima no painel logico escalado a 0,925 em (48,70) -- geometria
+    // do contrato de alinhamento (docs/3d-agente-1-otto.md).
+    const auto& fundo = panelAssets().fundo;
+    if (fundo.isValid()) {
+        g.setOpacity(1.0f);
+        g.setImageResamplingQuality(Graphics::highResamplingQuality);
+        g.drawImage(fundo, 0, kBarHeight, kLogicalWidth,
+                    kLogicalHeight - kBarHeight, 0, 0,
+                    fundo.getWidth(), fundo.getHeight(), false);
+    } else {
+        g.setColour(Colour(0xff17110b));
+        g.fillRect(0, kBarHeight, kLogicalWidth, kLogicalHeight - kBarHeight);
     }
-    const float panelBottom = kPanelY + kPanelHeight * (float)kPanelScale;
-    // Sombra do gabinete sobre o fundo.
-    g.setColour(Colours::black.withAlpha(0.55f));
-    g.fillEllipse(30.0f, 826.0f, 1220.0f, 30.0f);
-
-    // Silhueta trapezoidal de madeira.
-    Path cabinet;
-    cabinet.startNewSubPath(28.0f, 42.0f);
-    cabinet.lineTo(1252.0f, 42.0f);
-    cabinet.lineTo(1272.0f, 842.0f);
-    cabinet.lineTo(8.0f, 842.0f);
-    cabinet.closeSubPath();
-    {
-        Graphics::ScopedSaveState save(g);
-        g.reduceClipRegion(cabinet);
-        drawWood(g, Rectangle<float>(8.0f, 42.0f, 1264.0f, 800.0f), false);
-        // Laterais em sombra crescente p/ as bordas (profundidade).
-        ColourGradient leftShade(Colours::black.withAlpha(0.42f), 8.0f, 0.0f,
-                                 Colours::black.withAlpha(0.0f), 90.0f, 0.0f,
-                                 false);
-        g.setGradientFill(leftShade);
-        g.fillRect(8.0f, 42.0f, 90.0f, 800.0f);
-        ColourGradient rightShade(Colours::black.withAlpha(0.0f), 1190.0f, 0.0f,
-                                  Colours::black.withAlpha(0.48f), 1272.0f, 0.0f,
-                                  false);
-        g.setGradientFill(rightShade);
-        g.fillRect(1190.0f, 42.0f, 82.0f, 800.0f);
-        // Tampo: reflexo quente acetinado + fio de luz na aresta.
-        ColourGradient topSheen(Colour(0xffffe2b0).withAlpha(0.20f), 0.0f, 42.0f,
-                                Colour(0xffffe2b0).withAlpha(0.0f), 0.0f, 64.0f,
-                                false);
-        g.setGradientFill(topSheen);
-        g.fillRect(28.0f, 42.0f, 1224.0f, 22.0f);
-        // Trilho frontal espesso: luz no chanfro superior, sombra embaixo.
-        ColourGradient frontRail(Colour(0xffffe2b0).withAlpha(0.13f), 0.0f,
-                                 panelBottom,
-                                 Colours::black.withAlpha(0.38f), 0.0f, 842.0f,
-                                 false);
-        g.setGradientFill(frontRail);
-        g.fillRect(8.0f, panelBottom, 1264.0f, 842.0f - panelBottom);
-    }
-    g.setColour(Colour(0xffffe2b0).withAlpha(0.35f));
-    g.drawLine(28.0f, 42.5f, 1252.0f, 42.5f, 1.2f);          // aresta do tampo
-    g.setColour(Colours::black.withAlpha(0.55f));
-    g.drawLine(10.0f, panelBottom + 1.0f, 1270.0f, panelBottom + 1.0f, 1.4f);
-    g.setColour(Colour(0xffffe2b0).withAlpha(0.20f));
-    g.drawLine(10.0f, panelBottom + 2.6f, 1270.0f, panelBottom + 2.6f, 1.0f);
-    g.setColour(Colours::black.withAlpha(0.6f));
-    g.strokePath(cabinet, PathStrokeType(1.2f));
-    // Sombra interna ao redor do painel (profundidade do recesso).
-    auto panelRect = Rectangle<float>((float)kPanelX, (float)kPanelY,
-                                      kLogicalWidth * (float)kPanelScale,
-                                      kPanelHeight * (float)kPanelScale);
-    g.setColour(Colours::black.withAlpha(0.45f));
-    g.drawRect(panelRect.expanded(1.5f), 3.0f);
-}
-
-// Luz quente unica sobre a cena inteira (controles inclusive): halo
-// suave do alto-esquerda + vinheta discreta nas bordas. Alfas baixos
-// p/ nao lavar serigrafia; sem interceptar mouse.
-void MrMEditor::paintLightOverlay(Graphics& g) {
-    auto area = getLocalBounds().toFloat();  // overlay cobre a cena
-    (void)area;
-    ColourGradient warm(Colour(0xffffd9a0).withAlpha(0.075f), 360.0f, 30.0f,
-                        Colour(0xffffd9a0).withAlpha(0.0f), 360.0f, 780.0f,
-                        true);
-    g.setGradientFill(warm);
-    g.fillRect(0, 0, kLogicalWidth, kLogicalHeight - kBarHeight);
-    // Vinheta: bordas laterais/inferior levemente mais escuras.
-    ColourGradient left(Colours::black.withAlpha(0.16f), 0.0f, 0.0f,
-                        Colours::black.withAlpha(0.0f), 70.0f, 0.0f, false);
-    g.setGradientFill(left);
-    g.fillRect(0, 0, 70, kLogicalHeight - kBarHeight);
-    ColourGradient right(Colours::black.withAlpha(0.0f),
-                         (float)kLogicalWidth - 70.0f, 0.0f,
-                         Colours::black.withAlpha(0.20f),
-                         (float)kLogicalWidth, 0.0f, false);
-    g.setGradientFill(right);
-    g.fillRect(kLogicalWidth - 70, 0, 70, kLogicalHeight - kBarHeight);
-    ColourGradient bottom(Colours::black.withAlpha(0.0f), 0.0f,
-                          (float)(kLogicalHeight - kBarHeight - 60),
-                          Colours::black.withAlpha(0.18f), 0.0f,
-                          (float)(kLogicalHeight - kBarHeight), false);
-    g.setGradientFill(bottom);
-    g.fillRect(0, kLogicalHeight - kBarHeight - 60, kLogicalWidth, 60);
 }
 
 // Escalas serigrafadas reais ao redor de cada knob (sem leituras digitais,
@@ -2530,29 +1370,7 @@ void MrMEditor::drawKnobScales(Graphics& g) {
         float halfSweep = selector ? 1.83f : MathConstants<float>::pi * 0.75f;
         auto angleAt = [&](float pos) { return -halfSweep + pos * 2.0f * halfSweep; };
         // Serigrafia branco-creme levemente desbotada, desigual por knob.
-        float ink = 0.88f + 0.08f * rnd01(seed, 300);
-
-        // Micro-riscos em arco no painel ao redor dos knobs mais usados e
-        // oleosidade difusa (desgaste bem cuidado, deterministico).
-        bool wellUsed = pl.id == "cutoff" || pl.id == "volume"
-                     || pl.id == "volumePhones" || selector
-                     || pl.id.startsWith("detune") || pl.id.startsWith("level");
-        if (wellUsed) {
-            ColourGradient oil(Colour(0xffe8d8b8).withAlpha(0.055f),
-                               centre.x, centre.y + radius * 0.6f,
-                               Colour(0xffe8d8b8).withAlpha(0.0f),
-                               centre.x, centre.y + radius * 1.45f, true);
-            g.setGradientFill(oil);
-            g.fillEllipse(centre.x - radius * 1.5f, centre.y - radius * 1.5f,
-                          radius * 3.0f, radius * 3.0f);
-            for (int i = 0; i < 5; ++i) {
-                float rr = radius + 2.0f + 3.0f * rnd01(seed, 310 + i);
-                float a0 = -2.4f + 4.8f * rnd01(seed, 320 + i);
-                float len = 0.45f + 0.95f * rnd01(seed, 330 + i);
-                g.setColour(Colour(0xffd8d4cc).withAlpha(0.10f + 0.08f * rnd01(seed, 340 + i)));
-                g.strokePath(arcPath(centre, rr, a0, a0 + len), PathStrokeType(0.8f));
-            }
-        }
+        float ink = 0.92f + 0.06f * rnd01(seed, 300);  // cheio p/ o pequeno (0,65x)
 
         auto tick = [&](float pos, bool major) {
             float a = angleAt(pos);
@@ -2563,7 +1381,7 @@ void MrMEditor::drawKnobScales(Graphics& g) {
         };
         int dimLabel = (int)(rnd01(seed, 350) * 6.0f);  // um rotulo mais gasto
         int labelIndex = 0;
-        auto label = [&](float pos, const String& text, float fontSize = 8.0f) {
+        auto label = [&](float pos, const String& text, float fontSize = 8.5f) {
             float a = angleAt(pos);
             auto np = centre.getPointOnCircumference(radius + 9.0f, a);
             float alpha = ink * (labelIndex++ == dimLabel ? 0.72f : 0.96f);
@@ -2575,9 +1393,11 @@ void MrMEditor::drawKnobScales(Graphics& g) {
         auto subLabels = [&](const String& left, const String& right) {
             g.setColour(kCream.withAlpha(ink * 0.9f));
             g.setFont(font(7.5f));
-            g.drawText(left, Rectangle<float>(centre.x - 36.0f, centre.y + radius + 5.0f,
+            // +3 (ciclo 3): M-SEC./SEC. nao encostam mais na
+            // divisoria FILTER/LOUDNESS (y238) nem no titulo da secao.
+            g.drawText(left, Rectangle<float>(centre.x - 36.0f, centre.y + radius + 3.0f,
                                               40.0f, 10.0f), Justification::centred);
-            g.drawText(right, Rectangle<float>(centre.x - 4.0f, centre.y + radius + 5.0f,
+            g.drawText(right, Rectangle<float>(centre.x - 4.0f, centre.y + radius + 3.0f,
                                                40.0f, 10.0f), Justification::centred);
         };
 
@@ -2596,7 +1416,7 @@ void MrMEditor::drawKnobScales(Graphics& g) {
                     radius + (i == 0 ? 13.0f : 10.5f), a);
                 float alpha = ink * (labelIndex++ == dimLabel ? 0.72f : 0.96f);
                 g.setColour(kCream.withAlpha(alpha));
-                auto f = font(7.5f);
+                auto f = font(8.0f);
                 g.setFont(f);
                 float numW = GlyphArrangement::getStringWidth(f, names[i]);
                 float apoW = i == 0 ? 0.0f
@@ -2608,7 +1428,7 @@ void MrMEditor::drawKnobScales(Graphics& g) {
                 if (i > 0) {
                     // Apostrofo de pes MENOR e rebaixado (juiz 3: alto e
                     // destacado, lia solto do numeral).
-                    g.setFont(font(6.5f));
+                    g.setFont(font(7.0f));
                     g.drawText("'",
                                Rectangle<float>(x0 + numW - 0.9f, np.y - 3.4f,
                                                 apoW + 2.0f, 10.0f),
@@ -2677,13 +1497,13 @@ void MrMEditor::drawKnobScales(Graphics& g) {
                         pt(0.575f, yTop); pt(0.575f, yBot); pt(0.98f, yBot); break;
                 }
                 g.setColour(kCream.withAlpha(ink * (i == dimLabel ? 0.74f : 0.97f)));
-                g.strokePath(wave, PathStrokeType(0.8f, PathStrokeType::mitered,
+                g.strokePath(wave, PathStrokeType(0.95f, PathStrokeType::mitered,
                                                   PathStrokeType::butt));
             }
         } else if (pl.id.startsWith("detune")) {
             for (int v = -7; v <= 7; ++v) tick((float)(v + 7) / 14.0f, v == 0);
             for (int v : {-7, -5, -3, -1, 1, 3, 5, 7})
-                label((float)(v + 7) / 14.0f, String(v), 8.0f);
+                label((float)(v + 7) / 14.0f, String(v), 8.5f);
         } else if (pl.id == "tune") {
             for (int i = 0; i <= 8; ++i) tick((float)i / 8.0f, i % 2 == 0);
             for (int v = -2; v <= 2; ++v) label((float)(v + 2) / 4.0f, String(v));
@@ -2697,7 +1517,7 @@ void MrMEditor::drawKnobScales(Graphics& g) {
             // (lia "5 200" colado entre ATTACK e DECAY, passo de 69 px)
             // e fonte 7 -- respiro entre glifos vizinhos >= ~5 px.
             const float poss[6] = {0.0f, 0.225f, 0.40f, 0.60f, 0.775f, 1.0f};
-            for (int i = 0; i < 6; ++i) label(poss[i], names[i], 7.0f);
+            for (int i = 0; i < 6; ++i) label(poss[i], names[i], 7.5f);
             subLabels("M-SEC.", "SEC.");
         } else {
             // 0-10 com numeros pares (volumes, glide, mix, emphasis,
@@ -2710,115 +1530,20 @@ void MrMEditor::drawKnobScales(Graphics& g) {
 }
 
 void MrMEditor::paintPanel(Graphics& g) {
-    // Gabinete de madeira (docs §3.1/§7.2): testeira 0-48, faixa larga
-    // 360-484, base 728-760, cheeks verticais de 26 px. Painel 48-360
-    // (312 px, 41,1%), teclado/rodas 484-728 (244 px, 32,1%).
-    g.fillAll(Colour(0xff201408));
-    drawWood(g, Rectangle<float>(0.0f, 0.0f, 1280.0f, 48.0f), false);      // testeira
-    drawWood(g, Rectangle<float>(0.0f, 360.0f, 1280.0f, 124.0f), false);   // faixa
-    drawWood(g, Rectangle<float>(0.0f, 728.0f, 1280.0f, 32.0f), false);    // base
+    // Painel logico transparente sobre o fundo 3D: gabinete, painel,
+    // divisorias verticais (cena x228/479/773/1024/1163 = logico
+    // 195/466/784/1055/1205), faixa, plaqueta em branco, painel
+    // esquerdo com fendas/jacks GLIDE/DECAY e teclado ja vem
+    // renderizados no fundo. Aqui so a serigrafia por codigo (rotulos
+    // dos controles sao Labels; escalas/titulos/linhas/ON aqui), os
+    // LEDs sprite, o jack PHONES decorativo (que o fundo nao tem)
+    // e o texto da
+    // plaqueta. Sem desenho procedural de gabinete/painel/teclado.
+    g.setImageResamplingQuality(Graphics::highResamplingQuality);
 
-// Painel de metal grafite (#2E3134-#3A3D40), ciclo 3: textura casca
-    // de laranja multi-escala cacheada (panelTexture) -- sem o
-    // micropontilhado uniforme que lia "lixa" a 300% (juiz 3) e sem
-    // escovado. Desgaste equilibrado com o plastico: oleosidade difusa,
-    // micro-riscos curvos curtos e poeira de fresta, deterministico.
-    auto panel = Rectangle<float>(26.0f, 48.0f, 1227.0f, 312.0f);
-    g.setOpacity(1.0f);  // ver nota em drawWood
-    g.drawImageAt(panelTexture(1227, 312, 61, Colour(0xff232325), Colour(0xff232325)),
-                  26, 48);
-    {
-        Graphics::ScopedSaveState save(g);
-        g.reduceClipRegion(panel.toNearestInt());
-        // Ciclo 4: sem luz/vinheta de UI sobre o painel (juiz 3:
-        // gradiente vertical sintetico) -- a variacao vem so da
-        // textura irregular do metal fosco + oleosidade de uso.
-
-        // Oleosidade difusa onde a mao trabalha (alfa 0,05-0,08).
-        auto oilSpot = [&g](float cx, float cy, float r, float a) {
-            ColourGradient oil(Colour(0xffe8d8b8).withAlpha(a), cx, cy,
-                               Colour(0xffe8d8b8).withAlpha(0.0f), cx + r, cy, true);
-            g.setGradientFill(oil);
-            g.fillEllipse(cx - r, cy - r, r * 2, r * 2);
-        };
-        oilSpot(625.0f, 190.0f, 90.0f, 0.075f);   // rockers do MIXER
-        oilSpot(877.0f, 152.0f, 75.0f, 0.08f);    // abaixo do CUTOFF
-        oilSpot(819.0f, 190.0f, 50.0f, 0.06f);    // KEYBOARD CONTROL
-        oilSpot(1160.0f, 300.0f, 55.0f, 0.055f);  // PHONES/VOLUME saida
-        oilSpot(158.0f, 152.0f, 45.0f, 0.05f);    // OSCILLATOR MODULATION
-        // Micro-riscos CURVOS, curtos e quebrados, em zonas de uso --
-        // nenhum risco reto obvio a 300% (ciclo 3).
-        const float scratchAt[6][4] = {  // x, y, comprimento, angulo
-            {248.0f, 86.0f, 22.0f, 0.5f}, {512.0f, 272.0f, 18.0f, -0.4f},
-            {668.0f, 128.0f, 15.0f, 0.9f}, {958.0f, 238.0f, 20.0f, 0.3f},
-            {1092.0f, 168.0f, 14.0f, -0.7f}, {120.0f, 322.0f, 17.0f, 0.2f}};
-        for (int i = 0; i < 6; ++i) {
-            float sx = scratchAt[i][0], sy = scratchAt[i][1];
-            float len = scratchAt[i][2], ang = scratchAt[i][3];
-            float bend = (noise1(3400 + i * 29) - 0.5f) * 5.0f;
-            g.setColour(Colour(0xffd8d4cc).withAlpha(0.04f + 0.035f * noise1(3500 + i)));
-            Path sc;
-            sc.startNewSubPath(sx, sy);
-            sc.quadraticTo(sx + len * 0.5f * std::cos(ang) - bend * std::sin(ang),
-                           sy + len * 0.5f * std::sin(ang) + bend * std::cos(ang),
-                           sx + len * std::cos(ang), sy + len * std::sin(ang));
-            g.strokePath(sc, PathStrokeType(0.7f));
-        }
-        // Poeira na juncao inferior do painel com a madeira.
-        for (int i = 0; i < 90; ++i) {
-            float px = panel.getX() + noise1(3600 + i * 13) * panel.getWidth();
-            float py = panel.getBottom() - 1.5f - noise1(3700 + i * 11) * 3.0f;
-            g.setColour(Colour(0xffc9c2b2).withAlpha(0.06f + 0.05f * noise1(3800 + i)));
-            g.fillEllipse(px - 0.7f, py - 0.7f, 1.4f, 1.4f);
-        }
-    }
-    // Bordas laterais: fininha faixa de aluminio claro do chassi.
-    g.setColour(Colour(0xff9aa0a3).withAlpha(0.45f));
-    g.fillRect(panel.getX(), panel.getY(), 2.0f, panel.getHeight());
-    g.fillRect(panel.getRight() - 2.0f, panel.getY(), 2.0f, panel.getHeight());
-    g.setColour(Colours::white.withAlpha(0.13f));
-    g.fillRect(panel.getX(), panel.getY(), panel.getWidth(), 1.2f);
-    g.setColour(Colours::black.withAlpha(0.75f));
-    g.drawRect(panel, 1.5f);
-
-    // Parafusinhos escuros e discretos: testeira de madeira e cantos do
-    // painel esquerdo das rodas (nada de prateado brilhante no painel).
-    auto screw = [&g](float cx, float cy, float slotAngle, float r) {
-        g.setColour(Colours::black.withAlpha(0.42f));
-        g.fillEllipse(cx - r, cy - r + 0.8f, r * 2, r * 2);
-        ColourGradient metal(Colour(0xff8a8d90), cx - r, cy - r,
-                             Colour(0xff2e3134), cx + r, cy + r, false);
-        metal.addColour(0.55, Colour(0xff55595c));
-        g.setGradientFill(metal);
-        g.fillEllipse(cx - r, cy - r, r * 2, r * 2);
-        g.setColour(Colour(0xff8a7a5e).withAlpha(0.10f));  // tarnish leve
-        g.fillEllipse(cx + r * 0.1f, cy + r * 0.25f, r * 0.9f, r * 0.7f);
-        // Fenda com fio de luz deslocado (sulco real, nao risco chapado).
-        auto a = Point<float>(cx, cy).getPointOnCircumference(r * 0.70f, slotAngle);
-        auto b = Point<float>(cx, cy).getPointOnCircumference(r * 0.70f, slotAngle + MathConstants<float>::pi);
-        g.setColour(Colours::white.withAlpha(0.16f));
-        g.drawLine({a + Point<float>(0.0f, 0.8f), b + Point<float>(0.0f, 0.8f)}, 0.8f);
-        g.setColour(Colour(0xff16181a).withAlpha(0.88f));
-        g.drawLine({a, b}, 1.25f);
-        // Rim: luz no alto-esquerda, sombra no baixo-direita (sem o
-        // contorno branco inteiro que lia blob cinza a 300%).
-        g.setColour(Colours::white.withAlpha(0.28f));
-        g.strokePath(arcPath(Point<float>(cx, cy), r - 0.4f, -2.5f, -0.4f),
-                     PathStrokeType(0.7f));
-        g.setColour(Colours::black.withAlpha(0.28f));
-        g.strokePath(arcPath(Point<float>(cx, cy), r - 0.4f, 0.8f, 2.7f),
-                     PathStrokeType(0.7f));
-    };
-    screw(70.0f, 24.0f, 0.6f, 3.1f);    // testeira (discretos, ciclo 4)
-    screw(640.0f, 24.0f, 2.2f, 3.1f);
-    screw(1210.0f, 24.0f, 1.4f, 3.1f);
-
-    // Divisores de coluna: 1 px, branco-creme a ~55% (docs §7.5). A
-    // horizontal de MODIFIERS tem a MESMA espessura/cor das verticais
-    // (no ciclo 1 lia como regua bege grossa).
+    // Divisoria horizontal FILTER/LOUDNESS (as verticais vem do fundo).
     g.setColour(kCream.withAlpha(0.55f));
-    for (int x : {195, 466, 784, 1055, 1205}) g.fillRect(x, 50, 1, 308);
-    g.fillRect(786, 238, 267, 1);   // Filter / Loudness
+    g.fillRect(786, 238, 267, 1);
 
     // Linhas serigrafadas do MIXER ligando cada switch ao seu knob:
     // OSC 1/2/3 tem o VOLUME a ESQUERDA do rocker; EXTERNAL INPUT e
@@ -2831,30 +1556,40 @@ void MrMEditor::paintPanel(Graphics& g) {
 
     // "ON" serigrafado embaixo (a direita) dos rockers, como no original;
     // um deles levemente mais desbotado (desgaste desigual da serigrafia).
-    g.setFont(font(7.5f));
-    auto onLabel = [&g](int cx, int cy, float alpha = 0.86f) {
+    g.setFont(font(8.0f));
+    auto onLabel = [&g](int cx, int cy, float alpha = 0.90f) {
         g.setColour(kCream.withAlpha(alpha));
         g.drawText("ON", cx - 4, cy, 30, 10, Justification::centredRight);
     };
     onLabel(158, 143);          // OSCILLATOR MODULATION
-    onLabel(819, 119);          // FILTER MODULATION
-    onLabel(819, 176);          // KEYBOARD CONTROL 1
-    onLabel(819, 223, 0.68f);   // KEYBOARD CONTROL 2 (mais gasto)
+    onLabel(819, 121);          // FILTER MODULATION (corpo ate 119,5)
+    // KEYBOARD CONTROL 1/2: ON recuado p/ esquerda (ciclo 3) -- o
+    // "200"/"10"/"M-SEC." da escala do FILTER ATTACK (cx877) colidia
+    // com o ON e com KEYBOARD/CONTROL; glifo do ON termina x831,
+    // respiro de ~9 px ate o "200" (x840).
+    onLabel(805, 178);          // KEYBOARD CONTROL 1
+    onLabel(805, 225, 0.72f);   // KEYBOARD CONTROL 2 (mais gasto)
     onLabel(1168, 125);         // MAIN OUTPUT
     onLabel(1145, 201);         // A-440
     // GLIDE/DECAY "ON" desenhado junto aos jacks, depois da cama do
     // teclado (senao a cama cobre a serigrafia do painel esquerdo).
     // "KEYBOARD CONTROL" entre os dois rockers laranja (layout
     // original), abaixo do ON do primeiro e acima do segundo.
-    g.setColour(kCream.withAlpha(0.92f));
-    g.setFont(font(7.0f));
-    g.drawText("KEYBOARD", 783, 186, 72, 9, Justification::centred);
-    g.drawText("CONTROL", 783, 194, 72, 9, Justification::centred);
-    g.setFont(font(7.5f));
-    g.setColour(kCream.withAlpha(0.86f));
-    g.drawText("ON", 205, 330, 24, 10, Justification::centred);   // OSC.3 CONTROL
-    g.drawText("PINK", 742, 271, 40, 10, Justification::centred); // WHITE/PINK
-    g.drawText("ON", 1217, 284, 24, 10, Justification::centred);  // POWER
+    g.setColour(kCream.withAlpha(0.94f));
+    g.setFont(font(7.3f));
+    // Centro recuado p/ x810 (ciclo 3): glifo termina ~x831, sem
+    // colidir com o "200" do FILTER ATTACK nem com a divisoria x784.
+    g.drawText("KEYBOARD", 774, 186, 72, 9, Justification::centred);
+    g.drawText("CONTROL", 774, 194, 72, 9, Justification::centred);
+    g.setFont(font(8.0f));
+    g.setColour(kCream.withAlpha(0.90f));
+    g.drawText("ON", 196, 329, 24, 10, Justification::centred);   // OSC.3 CONTROL
+    g.drawText("PINK", 740, 272, 44, 11, Justification::centred); // WHITE/PINK
+    g.drawText("ON", 1217, 283, 24, 10, Justification::centred);  // POWER
+    // WHITE/PINK (ciclo 3): sprite vertical com metade SUPERIOR
+    // saliente no WHITE (frame 0) e INFERIOR no PINK (frame 1) --
+    // aponta p/ o nome serigrafado, sem marcadores laterais (os
+    // pontos esquerda/direita do ciclo 2 sairam).
 
     drawKnobScales(g);
 
@@ -2862,24 +1597,31 @@ void MrMEditor::paintPanel(Graphics& g) {
     // subtitulos 11-12, serigrafia branco-creme levemente desbotada.
     // Ciclo 4: titulos um degrau menores e tracking curto (arejado
     // como a serigrafia vintage, nao UI): secao 15, subtitulo 10-11.
+    // Painel do fundo novo: placa de cena y92..366 = logico 63..359.
+    // Titulos/subtitulos todos dentro da placa, com margem (ciclo 2:
+    // FILTER estava impresso na madeira da testeira e os titulos de
+    // secao encostavam na borda inferior).
     auto sectionTitle = [&g](const String& text, int x, int w) {
         auto f = font(15.0f);
         f.setExtraKerningFactor(0.02f);
         g.setFont(f);
-        g.setColour(kCream.withAlpha(0.91f));
-        g.drawText(text, x, 343, w, 17, Justification::centred);
+        g.setColour(kCream.withAlpha(0.96f));
+        g.drawText(text, x, 341, w, 16, Justification::centred);
     };
-    g.setColour(kCream.withAlpha(0.91f));
+    g.setColour(kCream.withAlpha(0.94f));
     g.setFont(font(10.5f));
-    g.drawText("OSCILLATOR-1", 287, 60, 110, 13, Justification::centred);
-    g.setFont(font(8.0f));
-    g.drawText("FREQUENCY", 287, 74, 110, 11, Justification::centred);
+    g.drawText("OSCILLATOR-1", 287, 64, 110, 13, Justification::centred);
+    g.setFont(font(8.5f));
+    g.drawText("FREQUENCY", 287, 78, 110, 11, Justification::centred);
     g.setFont(font(10.5f));
-    g.drawText("OSCILLATOR-2", 287, 148, 110, 13, Justification::centred);
-    g.drawText("OSCILLATOR-3", 287, 252, 110, 13, Justification::centred);
+    g.drawText("OSCILLATOR-2", 287, 146, 110, 13, Justification::centred);
+    g.drawText("OSCILLATOR-3", 287, 250, 110, 13, Justification::centred);
+    // FILTER dentro do painel, acima do EMPHASIS e entre
+    // CUTOFF/CONTOUR, na hierarquia dos outros subtitulos (10,5 px,
+    // como OSCILLATOR-1/2/3; ciclo 3, Severa P0-8).
+    g.setFont(font(10.5f));
+    g.drawText("FILTER", 906, 50, 80, 13, Justification::centred);
     g.setFont(font(11.0f));
-    g.drawText("FILTER", 906, 49, 80, 12, Justification::centred);
-    g.setFont(font(10.5f));
     g.drawText("LOUDNESS CONTOUR", 881, 240, 130, 12, Justification::centred);
 
     sectionTitle("CONTROLLERS", 30, 161);
@@ -2888,197 +1630,97 @@ void MrMEditor::paintPanel(Graphics& g) {
     sectionTitle("MODIFIERS", 788, 263);
     sectionTitle("OUTPUT", 1059, 142);
 
-    // OVERLOAD: lente escura com aro metalico a DIREITA do EXTERNAL INPUT
-    // VOLUME (como no original), rotulo acima; apagada quase preta/marrom.
-    // Acende pelo drive do caminho externo (processor.overloadLevel,
-    // normalizado: >= 1,0 acende -- agente 4, ciclo 2), mesmo com o switch
-    // do mixer desligado; nao e mais nivel de saida.
+    // OVERLOAD: LED sprite a DIREITA do EXTERNAL INPUT VOLUME, rotulo
+    // acima; apagado quase preto, aceso com halo (crossfade pelo
+    // brilho). Acende pelo drive do caminho externo
+    // (processor.overloadLevel >= 1,0), mesmo com o switch desligado.
     {
         float level = processor.overloadLevel.load();
         bool lit = level > 1.0f;
         float glow = lit ? jlimit(0.35f, 1.0f, 0.35f + (level - 1.0f) * 0.8f) : 0.0f;
-        drawPilotLens(g, Point<float>(756.0f, 162.0f), 7.0f, lit, glow);
+        auto dest = Rectangle<float>(756.0f - 12.0f, 162.0f - 12.0f, 24.0f, 24.0f);
+        drawSpriteFrame(g, panelAssets().ledOverload, 0, 2, 64, 64, dest);
+        if (glow > 0.0f)
+            drawSpriteFrame(g, panelAssets().ledOverload, 1, 2, 64, 64, dest, glow);
         g.setColour(kCream.withAlpha(0.82f));
-        g.setFont(font(7.0f));
-        g.drawText("OVERLOAD", 730, 136, 52, 10, Justification::centred);
+        g.setFont(font(7.5f));
+        g.drawText("OVERLOAD", 728, 135, 56, 10, Justification::centred);
     }
 
     // PHONES: jack 1/4" com aro metalico fino (O 23 px; docs §7.5) e
-    // furo preto, rotulo acima; tarnish e poeira na fresta.
+    // furo preto, rotulo acima; tarnish e poeira na fresta. Ciclo
+    // 5 (decisao do Ciro pelo visual): o jack FICA decorativo, com
+    // o rotulo PHONES proprio -- o knob vizinho virou REVERB com
+    // rotulo dele, sem confusao entre os dois; tirar o jack
+    // deixaria um quadrante vazio sob o A-440 e quebraria a
+    // fidelidade do painel (jacks decorativos ja sao a convencao
+    // dos GLIDE/DECAY). Nao altera o audio, como antes.
     {
         drawJack(g, Point<float>(1168.0f, 278.0f), 11.5f, knobSeed("phones"), 1.0f);
         g.setColour(kCream.withAlpha(0.86f));
-        g.setFont(font(8.0f));
-        g.drawText("PHONES", 1142, 240, 52, 11, Justification::centred);
+        g.setFont(font(8.5f));
+        g.drawText("PHONES", 1140, 239, 56, 11, Justification::centred);
     }
 
-    // Piloto POWER: lente vermelha pequena (aro O 11,5 px, glow <=2 px)
-    // acima do rotulo POWER e do rocker preto vertical.
+    // Piloto POWER: LED sprite acima do rotulo POWER e do rocker
+    // preto vertical (aceso com o instrumento ligado).
     {
         bool powerOn = processor.apvts.getRawParameterValue("power")->load() > 0.5f;
-        drawPilotLens(g, Point<float>(1229.0f, 200.0f), 5.75f, powerOn, powerOn ? 0.55f : 0.0f);
+        auto dest = Rectangle<float>(1229.0f - 12.0f, 200.0f - 12.0f, 24.0f, 24.0f);
+        drawSpriteFrame(g, panelAssets().ledPower, powerOn ? 1 : 0, 2, 64, 64, dest);
     }
 
-// Plaqueta 144x76, centrada na faixa de 124 px (cresceu um pouco na
-// v0.7.1 p/ a versao dobrada de tamanho caber sem apertar o logo),
-// margem direita de 60 px da borda interna da cheek. Ciclo 4: texto
-// "Mr. M" desenhado no estilo do logo (drawMrMLogo, pedido de
-// Gabriel) e acabamento ACETINADO GASTO (juiz 3: vetor limpo demais):
-// fundo com manchas irregulares, grao fino, brilho desigual, risquinhos
-// e desgaste leve sobre as letras -- equipamento bem cuidado.
-    auto badge = Rectangle<float>(1050.0f, 384.0f, 144.0f, 76.0f);
-    for (int i = 0; i < 14; ++i) {  // poeira na fresta ao redor da plaqueta
-        float px = badge.getX() - 1.5f + rnd01(720, i) * (badge.getWidth() + 3.0f);
-        float py = rnd01(721, i) > 0.5f ? badge.getBottom() + 1.2f : badge.getY() - 1.2f;
-        g.setColour(Colour(0xffc9c2b2).withAlpha(0.08f + 0.06f * rnd01(722, i)));
-        g.fillEllipse(px - 0.7f, py - 0.7f, 1.4f, 1.4f);
-    }
-    g.setColour(Colours::black.withAlpha(0.45f));
-    g.fillRoundedRectangle(badge.translated(0.0f, 2.0f), 5.5f);
-    ColourGradient badgeGrad(Colour(0xff232327), badge.getX(), badge.getY(),
-                             Colour(0xff141416), badge.getX(), badge.getBottom(), false);
-    badgeGrad.addColour(0.55, Colour(0xff1b1b1e));
-    g.setGradientFill(badgeGrad);
-    g.fillRoundedRectangle(badge, 5.5f);
+    // Plaqueta: placa em branco do fundo novo (ciclo 3, medido:
+    // fundo x971..1151, y382..463, centro fundo (1061,423) = logico
+    // (1095,420); metal acetinado #1E1813, sem sombra-placa).
+    // Texto por codigo com margem dos parafusos e SEM estourar
+    // (Severa P0-6: branco-creme contido, nao branco de UI):
+    // "Mr. M" 118 px de largura a alfa 0,90 + "Versao: X" 16 px a
+    // alfa 0,76 logo abaixo, da fonte unica JucePlugin_VersionString
+    // (tamanho dobrado pedido pelo Gabriel mantido), sombra curta
+    // de relevo.
     {
-        Graphics::ScopedSaveState save(g);
-        Path clip;
-        clip.addRoundedRectangle(badge, 5.5f);
-        g.reduceClipRegion(clip);
-        // Manchas acetinadas irregulares (nao gradiente de vetor).
-        auto blotch = [&g, &badge](float fx, float fy, float rad, Colour c) {
-            float cx = badge.getX() + fx * badge.getWidth();
-            float cy = badge.getY() + fy * badge.getHeight();
-            ColourGradient gr(c, cx, cy, c.withAlpha(0.0f), cx + rad, cy, true);
-            g.setGradientFill(gr);
-            g.fillRect(badge);
-        };
-        blotch(0.22f, 0.18f, 52.0f, Colours::white.withAlpha(0.055f));
-        blotch(0.85f, 0.88f, 46.0f, Colours::white.withAlpha(0.045f));
-        blotch(0.62f, 0.30f, 38.0f, Colours::black.withAlpha(0.10f));
-        blotch(0.08f, 0.92f, 34.0f, Colours::black.withAlpha(0.12f));
-        // Grao fino deterministico do acetinado.
-        for (int i = 0; i < 260; ++i) {
-            float px = badge.getX() + rnd01(730, i) * badge.getWidth();
-            float py = badge.getY() + rnd01(731, i) * badge.getHeight();
-            g.setColour((i % 2 == 0 ? Colours::white : Colours::black)
-                            .withAlpha(0.025f + 0.035f * rnd01(732, i)));
-            g.fillRect(px, py, 1.1f, 1.1f);
-        }
-        // "Mr. M" centrado na plaqueta (um pouco acima do centro p/
-        // caber a versao gravada embaixo, v0.7.1).
-        drawMrMLogo(g, Point<float>(badge.getCentreX() - 50.0f, badge.getCentreY() - 30.0f),
-                    100.0f, Colour(0xffedeae2).withAlpha(0.97f));
-        // Versao gravada na plaqueta (dobrada de tamanho a pedido de
-        // Gabriel, 27/12/2026: 8,5 -> 17 px): vem de
-        // JucePlugin_VersionString (CMake), nunca hardcoded. Sombra
-        // deslocada + creme apagado = gravacao, legivel sem poluir.
-        {
-            auto versionText = String::fromUTF8("Vers\u00e3o: ")
-                             + JucePlugin_VersionString;
-            auto vf = font(17.0f);
-            vf.setExtraKerningFactor(0.04f);
-            g.setFont(vf);
-            auto vArea = Rectangle<float>(badge.getX(), badge.getBottom() - 27.0f,
-                                          badge.getWidth(), 22.0f);
-            g.setColour(Colours::black.withAlpha(0.75f));
-            g.drawText(versionText, vArea.translated(0.0f, 0.8f),
-                       Justification::centred);
-            g.setColour(Colour(0xffd8d2c2).withAlpha(0.82f));
-            g.drawText(versionText, vArea, Justification::centred);
-        }
-        // Desgaste sobre as letras: pontos escuros esparsos e um
-        // risquinho raso -- tinta gasta, nao vetor perfeito.
-        for (int i = 0; i < 46; ++i) {
-            float px = badge.getCentreX() - 46.0f + rnd01(740, i) * 92.0f;
-            float py = badge.getCentreY() - 30.0f + rnd01(741, i) * 32.0f;
-            g.setColour(Colour(0xff141416).withAlpha(0.10f + 0.12f * rnd01(742, i)));
-            g.fillEllipse(px, py, 1.3f, 1.0f);
-        }
-        g.setColour(Colour(0xffe8e2d4).withAlpha(0.09f));
-        g.drawLine(badge.getRight() - 19.0f, badge.getY() + 6.5f,
-                   badge.getRight() - 11.0f, badge.getY() + 8.2f, 0.7f);
-        g.setColour(Colour(0xffe8e2d4).withAlpha(0.07f));
-        g.drawLine(badge.getX() + 7.0f, badge.getBottom() - 6.0f,
-                   badge.getX() + 16.0f, badge.getBottom() - 7.2f, 0.7f);
-        // Cantos gastos: fio claro curto nas quinas.
-        g.setColour(Colours::white.withAlpha(0.10f));
-        g.strokePath(arcPath(Point<float>(badge.getX() + 5.5f, badge.getY() + 5.5f),
-                             5.0f, -2.6f, -1.2f), PathStrokeType(0.8f));
-        g.setColour(Colours::white.withAlpha(0.07f));
-        g.strokePath(arcPath(Point<float>(badge.getRight() - 5.5f, badge.getBottom() - 5.5f),
-                             5.0f, 0.5f, 1.9f), PathStrokeType(0.8f));
+        // Ciclo 4: "Versao: X" MANTIDA (pedido do Gabriel, nao sai),
+        // mas como GRAVACAO na placa, nao segunda linha de cartao
+        // (Severa P0-6): tinta quente rebaixada, sulco com fio de
+        // luz embaixo e sombra em cima (luz cinematografica de
+        // cima-esquerda), tracking de estampa. Idem o logo, um
+        // passo menos branco de UI.
+        const float cx = 1095.0f, cy = 420.0f;
+        drawMrMLogo(g, Point<float>(cx - 59.0f, cy - 32.0f + 0.9f),
+                    118.0f, Colour(0xffffe2b0).withAlpha(0.16f));
+        drawMrMLogo(g, Point<float>(cx - 59.0f, cy - 32.0f - 0.6f),
+                    118.0f, Colours::black.withAlpha(0.55f));
+        drawMrMLogo(g, Point<float>(cx - 59.0f, cy - 32.0f),
+                    118.0f, Colour(0xffd9cdb4).withAlpha(0.84f));
+        auto versionText = String::fromUTF8("Vers\u00e3o: ")
+                         + JucePlugin_VersionString;
+        auto vf = font(15.0f);
+        vf.setExtraKerningFactor(0.10f);
+        g.setFont(vf);
+        auto vArea = Rectangle<float>(cx - 80.0f, cy + 5.0f, 160.0f, 22.0f);
+        g.setColour(Colour(0xffffe2b0).withAlpha(0.20f));  // fio do sulco
+        g.drawText(versionText, vArea.translated(0.0f, 0.9f),
+                   Justification::centred);
+        g.setColour(Colours::black.withAlpha(0.65f));       // sombra do sulco
+        g.drawText(versionText, vArea.translated(0.0f, -0.6f),
+                   Justification::centred);
+        g.setColour(Colour(0xffb3a58c).withAlpha(0.72f));   // tinta gravada
+        g.drawText(versionText, vArea, Justification::centred);
     }
-    g.setColour(Colour(0xffc9c9c9).withAlpha(0.55f));  // moldura prateada
-    g.drawRoundedRectangle(badge.reduced(0.6f), 5.0f, 1.2f);
-    g.setColour(Colours::white.withAlpha(0.13f));
-    g.drawLine(badge.getX() + 5.0f, badge.getY() + 1.0f, badge.getRight() - 5.0f, badge.getY() + 1.0f, 1.0f);
-    g.setColour(Colours::black.withAlpha(0.35f));
-    g.drawLine(badge.getX() + 5.0f, badge.getBottom() - 0.8f, badge.getRight() - 5.0f, badge.getBottom() - 0.8f, 0.8f);
 
-// Cama do teclado e painel das rodas: mesmo grafite texturizado do
-    // painel principal (panelTexture, ciclo 3), parafusinhos escuros.
-    g.setOpacity(1.0f);  // ver nota em drawWood
-    g.drawImageAt(panelTexture(1228, 244, 67, Colour(0xff202022), Colour(0xff202022)),
-                  26, 484);
-    {
-        Graphics::ScopedSaveState save(g);
-        g.reduceClipRegion(Rectangle<int>(26, 484, 1228, 244));
-        // Poeira nas frestas: base do painel das rodas e fundo das teclas.
-        for (int i = 0; i < 60; ++i) {
-            float px = 34.0f + noise1(4500 + i * 13) * 132.0f;
-            g.setColour(Colour(0xffc9c2b2).withAlpha(0.06f + 0.05f * noise1(4600 + i)));
-            g.fillEllipse(px - 0.7f, 717.5f, 1.4f, 1.4f);
-        }
-    }
-    g.setColour(Colours::black.withAlpha(0.65f));
-    g.fillRect(26, 484, 1228, 3);
-    g.setOpacity(1.0f);  // ver nota em drawWood
-    g.drawImageAt(panelTexture(136, 232, 71, Colour(0xff222224), Colour(0xff222224)),
-                  32, 490);
-    g.setColour(Colours::white.withAlpha(0.12f));
-    g.drawRect(32, 490, 136, 232, 1);
-    screw(42.0f, 500.0f, 0.9f, 3.4f);
-    screw(158.0f, 500.0f, 2.4f, 3.4f);
-    screw(42.0f, 714.0f, 1.7f, 3.4f);
-    // Afastado do ponto de "MOD." (glifo termina ~154,706): antes em
-    // (158,712) encostava no ponto (juiz 3, ciclo 2).
-    screw(161.0f, 714.0f, 2.9f, 3.4f);
-    // Parafusos flanqueando as fendas das rodas, entre elas (docs §7.1).
-    screw(114.0f, 594.0f, 1.1f, 3.6f);
-    screw(114.0f, 680.0f, 2.0f, 3.6f);
-    // Jacks de footswitch GLIDE/DECAY do vintage (docs §7.1): anel de
-    // metal escuro O 21 px com porca hexagonal sutil e furo, a esquerda
-    // dos rockers brancos empilhados; "ON" abaixo da ponta direita.
-    drawJack(g, Point<float>(52.0f, 518.0f), 10.5f, knobSeed("glideJack"), 0.0f);
-    drawJack(g, Point<float>(52.0f, 550.0f), 10.5f, knobSeed("decayJack"), 0.0f);
-    g.setFont(font(7.5f));
-    g.setColour(kCream.withAlpha(0.86f));
-    g.drawText("ON", 132, 528, 30, 10, Justification::centredRight);  // GLIDE
-    g.drawText("ON", 132, 560, 30, 10, Justification::centredRight);  // DECAY
-    // Atras das teclas: so uma linha escura de sombra (sem feltro
-    // vermelho visivel, como no original) + poeira na fresta.
-    g.setColour(Colours::black.withAlpha(0.75f));
-    g.fillRect(174, 487, 1080, 3);
-    g.setColour(Colour(0xffc9c2b2).withAlpha(0.12f));
-    g.fillRect(174, 490, 1080, 1);
-
-    // Cheeks laterais continuas, veio VERTICAL, sobre as bordas.
-    drawWood(g, Rectangle<float>(0.0f, 0.0f, 26.0f, 760.0f), true);
-    drawWood(g, Rectangle<float>(1254.0f, 0.0f, 26.0f, 760.0f), true);
-    // Sombra projetada das cheeks (espessura do gabinete, ciclo 4):
-    // faixa escura difusa sobre o painel/teclas junto a aresta interna.
-    {
-        ColourGradient castL(Colours::black.withAlpha(0.30f), 26.0f, 0.0f,
-                             Colours::black.withAlpha(0.0f), 34.0f, 0.0f, false);
-        g.setGradientFill(castL);
-        g.fillRect(26, 48, 8, 680);
-        ColourGradient castR(Colours::black.withAlpha(0.0f), 1246.0f, 0.0f,
-                             Colours::black.withAlpha(0.30f), 1254.0f, 0.0f, false);
-        g.setGradientFill(castR);
-        g.fillRect(1246, 48, 8, 680);
-    }
+    // "ON" dos GLIDE/DECAY junto aos jacks do fundo (painel esquerdo).
+    g.setFont(font(8.0f));
+    g.setColour(kCream.withAlpha(0.90f));
+    // Abaixo dos rotulos GLIDE/DECAY, a esquerda dos rockers: a
+    // direita, o ON do GLIDE cairia sob o corpo do DECAY (par
+    // subiu no ciclo 3) e o do DECAY sobre o bezel da fenda MOD.
+    g.drawText("ON", 88, 515, 30, 10, Justification::centredRight);   // GLIDE
+    // DECAY: ON deslocado p/ esquerda, fora do bezel da fenda MOD
+    // (que comeca fundo y535 / x160); glifo termina logico x118.
+    g.drawText("ON", 88, 541, 30, 10, Justification::centredRight);   // DECAY
 }
+
 
 // ------------------------------------------------------------------ presets
 // Barra superior (v0.7.1): fabrica embutido + usuario em

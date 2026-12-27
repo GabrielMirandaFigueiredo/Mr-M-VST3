@@ -1,5 +1,7 @@
 // Renderiza a interface do plugin para PNG (conferencia visual sem DAW).
-// Uso: snapshot <saida.png> [mode 0/1/2] [largura]
+// Uso: snapshot <saida.png> [mode 0/1/2] [largura] [flip]
+//   flip inverte todos os parametros booleanos (close ON/OFF dos
+//   rockers lado a lado, ciclo 4); mode continua o do argumento.
 //   largura padrao 1280 (canvas logico 1280x796 = barra 36 + painel 760);
 //   outras larguras conferem a janela redimensionavel (0,65x-1,6x).
 // Precisa de display; use xvfb-run no Linux.
@@ -15,6 +17,10 @@ int main(int argc, char** argv) {
     if (argc > 2)
         if (auto* param = processor.apvts.getParameter("mode"))
             param->setValueNotifyingHost(std::atoi(argv[2]) / 2.0f);
+    if (argc > 4 && juce::String(argv[4]) == "flip")
+        for (auto* param : processor.getParameters())
+            if (auto* bp = dynamic_cast<juce::AudioParameterBool*>(param))
+                bp->setValueNotifyingHost(bp->get() ? 0.0f : 1.0f);
     const int width = argc > 3 ? std::atoi(argv[3]) : MrMEditor::kLogicalWidth;
     const int height = (int)std::round(
         (double)width * MrMEditor::kLogicalHeight / MrMEditor::kLogicalWidth);

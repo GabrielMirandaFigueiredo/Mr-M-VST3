@@ -53,6 +53,12 @@ inline std::vector<Preset> factoryPresets() {
         p.description = juce::String::fromUTF8(f.description);
         for (int i = 0; i < 48; ++i)
             p.params[f.paramIds[i]] = f.paramValues[i];
+        // Ciclo 5: o banco de fabrica (gerado) ainda traz o legado
+        // "volumePhones"; ele NAO vira reverb. Traduz p/ reverbMix = 0
+        // (bypass exato: presets de fabrica soam como antes, e aplicar
+        // um deles zera um reverb que estivesse aberto).
+        p.params.erase("volumePhones");
+        p.params["reverbMix"] = 0.0;
         p.isUser = false;
         out.push_back(std::move(p));
     }
@@ -117,6 +123,12 @@ inline std::optional<Preset> presetFromJson(const juce::String& text) {
         // outro tipo: ignora aquele parametro, nao o preset inteiro
     }
     if (p.params.empty()) return std::nullopt;
+    // Ciclo 5: preset antigo (sem reverbMix, talvez com o legado
+    // volumePhones alto) carrega com reverb 0 -- nunca herda o reverb
+    // aberto nem converte o phones em reverb audivel.
+    p.params.erase("volumePhones");
+    if (p.params.find("reverbMix") == p.params.end())
+        p.params["reverbMix"] = 0.0;
     return p;
 }
 
@@ -190,6 +202,12 @@ inline void applyPreset(juce::AudioProcessorValueTreeState& apvts,
         if (auto* param = apvts.getParameter(id))
             param->setValueNotifyingHost(param->convertTo0to1((float)value));
     }
+    // Rede de seguranca (ciclo 5): preset montado sem reverbMix (ex.:
+    // antigo) nao pode herdar o reverb aberto; volumePhones legado e
+    // ID desconhecido aqui e ja foi ignorado no laco acima.
+    if (preset.params.find("reverbMix") == preset.params.end())
+        if (auto* param = apvts.getParameter("reverbMix"))
+            param->setValueNotifyingHost(param->convertTo0to1(0.0f));
 }
 
 // Linha de base p/ detectar "modificado" (nome com *): valores
