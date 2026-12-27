@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mr. M — sintetizador virtual gratuito (Windows, Mac e Linux)</title>
+<meta name="description" content="Baixe e instale o Mr. M, sintetizador virtual inspirado nos clássicos analógicos de 3 osciladores dos anos 70. VST3 + standalone, Mono/Poly/Unison. Grátis, sem conta.">
+<style>
+  :root{
+    --ink:#f3ead9; --ink-dim:#cbbfa5; --ink-faint:#9c8f74;
+    --panel:#171512; --panel-2:#201d18; --panel-3:#2a2620;
+    --line:#3d372c; --line-soft:#2e2a22;
+    --orange:#e07b2a; --orange-hi:#f2913d; --orange-deep:#b35a17;
+    --blue:#4a7fa5; --cream:#efe3c8;
+    --wood-1:#5a3d24; --wood-2:#7a5433; --wood-3:#4a3018; --wood-4:#8a653c;
+    --radius:14px;
+    --font-display:"Arial Narrow","Helvetica Neue Condensed","Roboto Condensed",Arial,sans-serif;
+    --font-body:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; color:var(--ink); font-family:var(--font-body);
+    font-size:17px; line-height:1.6;
+    background:
+      radial-gradient(1100px 520px at 50% -120px, rgba(255,176,84,.20), rgba(255,176,84,0) 62%),
+      radial-gradient(900px 600px at 85% 30%, rgba(224,123,42,.07), rgba(224,123,42,0) 60%),
+      linear-gradient(180deg,#14110d 0%,#100e0b 40%,#0d0b09 100%);
+    min-height:100vh;
+  }
+  /* grão de filme */
+  body::after{
+    content:""; position:fixed; inset:0; pointer-events:none; z-index:50; opacity:.05;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+  }
+  ::selection{background:var(--orange); color:#1c1206}
+  a{color:var(--orange-hi)}
+  a:focus-visible,button:focus-visible{outline:3px solid var(--orange-hi); outline-offset:3px; border-radius:6px}
+  .wrap{max-width:1020px; margin:0 auto; padding:0 20px}
+
+  /* ---------- moldura de madeira ---------- */
+  .cabinet{
+    max-width:1060px; margin:26px auto 34px; padding:14px;
+    border-radius:20px;
+    background:
+      repeating-linear-gradient(93deg, rgba(0,0,0,.16) 0 2px, rgba(0,0,0,0) 2px 9px),
+      repeating-linear-gradient(178deg, rgba(255,220,170,.05) 0 3px, rgba(0,0,0,0) 3px 14px),
+      linear-gradient(160deg,var(--wood-4) 0%,var(--wood-2) 26%,var(--wood-1) 55%,var(--wood-3) 82%,var(--wood-2) 100%);
+    box-shadow:0 30px 70px rgba(0,0,0,.65), inset 0 1px 0 rgba(255,226,180,.35), inset 0 -2px 6px rgba(0,0,0,.5);
+  }
+  .faceplate{
+    position:relative; border-radius:12px; overflow:hidden;
+    background:
+      radial-gradient(900px 420px at 50% -160px, rgba(255,190,110,.13), rgba(255,190,110,0) 65%),
+      repeating-linear-gradient(0deg, rgba(255,255,255,.014) 0 1px, rgba(0,0,0,0) 1px 3px),
+      linear-gradient(180deg,var(--panel-2),var(--panel) 30%,#131109 100%);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.06), inset 0 0 0 1px rgba(0,0,0,.7);
+  }
+  .screw{position:absolute; width:13px; height:13px; border-radius:50%; z-index:3;
+    background:radial-gradient(circle at 35% 30%,#d8d2c4,#8d8674 55%,#55503f 100%);
+    box-shadow:inset 0 -1px 2px rgba(0,0,0,.6), 0 1px 2px rgba(0,0,0,.7)}
+  .screw::after{content:""; position:absolute; left:1.5px; right:1.5px; top:50%; height:2px; margin-top:-1px;
+    background:rgba(30,26,18,.85); border-radius:2px; transform:rotate(38deg)}
+  .screw.tl{top:12px;left:12px}.screw.tr{top:12px;right:12px}
+  .screw.bl{bottom:12px;left:12px}.screw.br{bottom:12px;right:12px}
+
+  /* ---------- serigrafia / rótulos de painel ---------- */
+  .silk{font-family:var(--font-display); text-transform:uppercase; letter-spacing:.28em; font-weight:700}
+  .section-label{
+    display:flex; align-items:center; gap:16px; margin:0 0 22px;
+    font-family:var(--font-display); text-transform:uppercase; letter-spacing:.32em;
+    font-size:14px; font-weight:700; color:var(--cream);
+  }
+  .section-label::before,.section-label::after{content:""; height:1px; flex:1;
+    background:linear-gradient(90deg,transparent,var(--line));}
+  .section-label::after{background:linear-gradient(90deg,var(--line),transparent)}
+  section{padding:38px 34px 8px}
+  @media (max-width:640px){ section{padding:30px 18px 4px} .cabinet{margin:12px 8px 22px; padding:9px} }
+
+  /* ---------- hero ---------- */
+  .hero{padding:44px 34px 6px; text-align:center}
+  .plaque{
+    display:inline-block; padding:10px 34px 12px; border-radius:8px;
+    background:linear-gradient(180deg,#e8e2d2,#c9c0a8 45%,#a99e83 55%,#cfc5ab);
+    color:#241c10; box-shadow:0 3px 10px rgba(0,0,0,.55), inset 0 1px 0 #fff8, inset 0 -1px 0 #0003;
+  }
+  .plaque .name{font-family:Georgia,"Times New Roman",serif; font-style:italic; font-weight:700;
+    font-size:clamp(44px,8vw,72px); line-height:1; letter-spacing:.01em}
+  .plaque .sub{font-family:var(--font-display); text-transform:uppercase; letter-spacing:.42em;
+    font-size:11px; font-weight:700; margin-top:4px; color:#4c3f28}
+  .hero p.lead{max-width:640px; margin:22px auto 6px; font-size:19px; color:var(--ink)}
+  .hero p.lead strong{color:var(--orange-hi); font-weight:600}
+  .hero .meta{color:var(--ink-faint); font-size:14.5px; margin:8px 0 0}
+  .hero .meta .version{color:var(--ink-dim); font-weight:600}
+  .panel-shot{margin:26px auto 4px; max-width:940px}
+  .panel-shot img{width:100%; height:auto; display:block; border-radius:10px;
+    box-shadow:0 24px 50px rgba(0,0,0,.6), 0 0 0 1px rgba(0,0,0,.8)}
+  .panel-shot figcaption{color:var(--ink-faint); font-size:13.5px; margin-top:10px}
+
+  /* ---------- faixa de teclado (divisor) ---------- */
+  .keys{display:flex; height:34px; margin:30px 0 0; border-top:3px solid #7a1f1f;
+    box-shadow:0 -1px 0 rgba(0,0,0,.8)}
+  .keys i{flex:1; background:linear-gradient(180deg,#f6efdd,#ddd2b8); border-right:1px solid #b6a888; position:relative}
+  .keys i:last-child{border-right:0}
+  .keys i.b::after{content:""; position:absolute; top:0; right:-32%; width:64%; height:60%; z-index:2;
+    background:linear-gradient(180deg,#3a362e,#141210); border-radius:0 0 3px 3px;
+    box-shadow:0 3px 4px rgba(0,0,0,.5)}
+
+  /* ---------- download ---------- */
+  .dl-grid{display:grid; grid-template-columns:repeat(3,1fr); gap:16px}
+  @media (max-width:760px){ .dl-grid{grid-template-columns:1fr} }
+  .dl-card{
+    position:relative; border:1px solid var(--line-soft); border-radius:var(--radius);
+    background:linear-gradient(180deg,var(--panel-3),var(--panel-2));
+    padding:22px 20px 18px; text-align:center;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.05), 0 10px 24px rgba(0,0,0,.35);
+  }
+  .dl-card .os{font-family:var(--font-display); text-transform:uppercase; letter-spacing:.3em;
+    font-size:13px; font-weight:700; color:var(--ink-dim); margin:0 0 4px}
+  .dl-card .what{color:var(--ink-faint); font-size:14px; margin:0 0 16px}
+  .dl-card.detected{border-color:var(--orange-deep);
+    box-shadow:0 0 0 1px var(--orange-deep), 0 14px 34px rgba(224,123,42,.18), inset 0 1px 0 rgba(255,255,255,.06)}
+  .dl-card .badge{display:none; position:absolute; top:-11px; left:50%; transform:translateX(-50%);
+    background:var(--orange); color:#221304; font-family:var(--font-display); font-weight:700;
+    text-transform:uppercase; letter-spacing:.18em; font-size:11px; padding:3px 12px; border-radius:20px;
+    box-shadow:0 4px 10px rgba(0,0,0,.45); white-space:nowrap}
+  .dl-card.detected .badge{display:block}
+  /* botão rocker */
+  .btn{
+    display:block; text-decoration:none; text-align:center; cursor:pointer;
+    font-family:var(--font-display); text-transform:uppercase; letter-spacing:.14em; font-weight:700;
+    font-size:16px; padding:15px 14px 13px; border-radius:9px; color:#f7ead2;
+    background:linear-gradient(180deg,#4b463c 0%,#35312a 48%,#26231e 52%,#1d1b17 100%);
+    box-shadow:0 5px 0 #100e0b, 0 10px 18px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.14);
+    transition:transform .06s ease, box-shadow .06s ease, filter .15s ease;
+  }
+  .btn:hover{filter:brightness(1.12)}
+  .btn:active{transform:translateY(3px); box-shadow:0 2px 0 #100e0b, 0 5px 10px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.14)}
+  .btn.primary{color:#fff6e8;
+    background:linear-gradient(180deg,var(--orange-hi) 0%,var(--orange) 48%,var(--orange-deep) 52%,#96490f 100%);
+    box-shadow:0 5px 0 #5e2d07, 0 12px 24px rgba(224,123,42,.28), inset 0 1px 0 rgba(255,255,255,.35)}
+  .btn.primary:active{box-shadow:0 2px 0 #5e2d07, 0 6px 12px rgba(224,123,42,.28), inset 0 1px 0 rgba(255,255,255,.35)}
+  .btn small{display:block; font-size:12px; letter-spacing:.08em; opacity:.85; margin-top:2px; text-transform:none; font-family:var(--font-body); font-weight:500}
+  .alt{margin:12px 0 0; font-size:14px; color:var(--ink-faint)}
+  .alt a{color:var(--ink-dim); text-decoration:underline; text-underline-offset:3px}
+  .alt a:hover{color:var(--orange-hi)}
+  .dl-note{text-align:center; color:var(--ink-faint); font-size:14.5px; margin:18px auto 0; max-width:620px}
+
+  /* ---------- passos ---------- */
+  .tabs{display:flex; gap:8px; justify-content:center; flex-wrap:wrap; margin-bottom:20px}
+  .tab{
+    font-family:var(--font-display); text-transform:uppercase; letter-spacing:.2em; font-weight:700; font-size:13px;
+    padding:10px 22px 8px; border-radius:8px; border:1px solid var(--line); cursor:pointer;
+    background:linear-gradient(180deg,#33302a,#23211c); color:var(--ink-dim);
+    box-shadow:0 3px 0 #100e0b, inset 0 1px 0 rgba(255,255,255,.1);
+  }
+  .tab[aria-selected="true"]{background:linear-gradient(180deg,var(--blue),#33566e); color:#eef6fb; border-color:#2c4a5e}
+  .tab:active{transform:translateY(2px); box-shadow:0 1px 0 #100e0b}
+  .steps{display:none; max-width:720px; margin:0 auto}
+  .steps.active{display:block}
+  .steps ol{list-style:none; counter-reset:passo; margin:0; padding:0}
+  .steps li{
+    counter-increment:passo; position:relative; padding:16px 18px 16px 66px; margin-bottom:12px;
+    border:1px solid var(--line-soft); border-radius:var(--radius);
+    background:linear-gradient(180deg,rgba(255,255,255,.025),rgba(255,255,255,0));
+  }
+  .steps li::before{
+    content:counter(passo); position:absolute; left:16px; top:14px;
+    width:34px; height:34px; border-radius:50%; display:grid; place-items:center;
+    font-family:var(--font-display); font-weight:700; font-size:17px; color:#221304;
+    background:radial-gradient(circle at 35% 30%,#f4c07a,var(--orange) 60%,var(--orange-deep));
+    box-shadow:0 3px 8px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.5);
+  }
+  .steps h3{margin:0 0 4px; font-size:17px}
+  .steps p{margin:0; color:var(--ink-dim)}
+  .steps code{background:#0e0c09; border:1px solid var(--line-soft); border-radius:5px;
+    padding:1px 7px; font-size:14.5px; color:var(--cream); white-space:nowrap}
+  .warn{border-left:4px solid var(--orange); background:rgba(224,123,42,.09);
+    border-radius:0 10px 10px 0; padding:12px 16px; margin-top:12px; color:var(--ink)}
+  .warn strong{color:var(--orange-hi)}
+
+  /* ---------- primeiro som / faq ---------- */
+  .cols{display:grid; grid-template-columns:1fr 1fr; gap:16px; max-width:860px; margin:0 auto}
+  @media (max-width:760px){ .cols{grid-template-columns:1fr} }
+  .card{border:1px solid var(--line-soft); border-radius:var(--radius); padding:20px 22px;
+    background:linear-gradient(180deg,var(--panel-3),var(--panel-2));
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+  .card h3{margin:0 0 8px; font-family:var(--font-display); text-transform:uppercase;
+    letter-spacing:.22em; font-size:14px; color:var(--cream)}
+  .card p,.card li{color:var(--ink-dim)}
+  .card ul{margin:8px 0 0; padding-left:20px}
+  .card code{background:#0e0c09; border:1px solid var(--line-soft); border-radius:5px;
+    padding:1px 7px; font-size:14px; color:var(--cream)}
+  details{max-width:720px; margin:0 auto 10px; border:1px solid var(--line-soft);
+    border-radius:var(--radius); background:linear-gradient(180deg,rgba(255,255,255,.025),rgba(255,255,255,0))}
+  summary{cursor:pointer; padding:15px 20px; font-weight:600; list-style:none}
+  summary::-webkit-details-marker{display:none}
+  summary::before{content:"▸ "; color:var(--orange-hi)}
+  details[open] summary::before{content:"▾ "}
+  details p{margin:0; padding:0 20px 16px; color:var(--ink-dim)}
+
+  footer{padding:36px 34px 40px; text-align:center; color:var(--ink-faint); font-size:14px}
+  footer .links{margin-bottom:12px}
+  footer .links a{color:var(--ink-dim); margin:0 10px; text-decoration:none;
+    font-family:var(--font-display); text-transform:uppercase; letter-spacing:.2em; font-size:12.5px; font-weight:700}
+  footer .links a:hover{color:var(--orange-hi)}
+  @media (prefers-reduced-motion:reduce){ html{scroll-behavior:auto} .btn,.tab{transition:none} }
+</style>
+</head>
+<body>
+<div class="cabinet">
+ <div class="faceplate">
+  <span class="screw tl" aria-hidden="true"></span><span class="screw tr" aria-hidden="true"></span>
+  <span class="screw bl" aria-hidden="true"></span><span class="screw br" aria-hidden="true"></span>
+
+  <header class="hero">
+    <div class="plaque">
+      <div class="name">Mr. M</div>
+      <div class="sub">Sintetizador Virtual</div>
+    </div>
+    <p class="lead">O som dos <strong>clássicos analógicos de 3 osciladores dos anos 70</strong>,
+      refeito do zero para o seu computador — com modos <strong>Mono, Poly e Unison</strong>.</p>
+    <p class="meta">Grátis · Sem conta · Windows, Mac e Linux · Versão atual: <span class="version" id="version">v0.7.0</span></p>
+    <figure class="panel-shot">
+      <img src="images/painel.svg" alt="Painel do Mr. M: gabinete de madeira, knobs e switches como nos sintetizadores clássicos dos anos 70, teclado de 44 teclas e rodas de pitch e modulação." width="1280" height="760">
+      <figcaption>Gabinete de madeira, painel preto e o switch Mono/Poly/Unison — a única adição ao painel clássico.</figcaption>
+    </figure>
+  </header>
+
+  <div class="keys" aria-hidden="true">
+    <i></i><i class="b"></i><i></i><i class="b"></i><i></i><i></i><i class="b"></i><i></i><i class="b"></i><i></i><i class="b"></i><i></i>
+    <i></i><i class="b"></i><i></i><i class="b"></i><i></i><i></i><i class="b"></i><i></i><i class="b"></i><i></i><i class="b"></i><i></i>
+  </div>
+
+  <section id="download" aria-labelledby="lbl-download">
+    <h2 class="section-label" id="lbl-download">Download</h2>
+    <div class="dl-grid">
+      <div class="dl-card" data-os="windows">
+        <span class="badge">Seu sistema</span>
+        <p class="os">Windows</p>
+        <p class="what">Instalador completo, com desinstalador</p>
+        <a class="btn" data-asset="Mr-M-Windows-Installer.exe"
+           href="https://github.com/GabrielMirandaFigueiredo/Mr-M-VST3/releases/download/v0.7.0/Mr-M-Windows-Installer.exe">
+          Baixar para Windows<small>Mr-M-Windows-Installer.exe</small></a>
+        <p class="alt">Prefere sem instalar?
+          <a data-asset="Mr-M-Windows.zip"
+             href="https://github.com/GabrielMirandaFigueiredo/Mr-M-VST3/releases/download/v0.7.0/Mr-M-Windows.zip">versão portátil (.zip)</a></p>
+      </div>
+      <div class="dl-card" data-os="macos">
+        <span class="badge">Seu sistema</span>
+        <p class="os">Mac</p>
+        <p class="what">Intel e Apple Silicon · VST3 + AU</p>
+        <a class="btn" data-asset="Mr-M-macOS.pkg"
+           href="https://github.com/GabrielMirandaFigueiredo/Mr-M-VST3/releases/download/v0.7.0/Mr-M-macOS.pkg">
+          Baixar para Mac<small>Mr-M-macOS.pkg</small></a>
+        <p class="alt">Alternativa:
+          <a data-asset="Mr-M-macOS.dmg"
+             href="https://github.com/GabrielMirandaFigueiredo/Mr-M-VST3/releases/download/v0.7.0/Mr-M-macOS.dmg">imagem de disco (.dmg)</a></p>
+      </div>
+      <div class="dl-card" data-os="linux">
+        <span class="badge">Seu sistema</span>
+        <p class="os">Linux</p>
+        <p class="what">Debian / Ubuntu</p>
+        <a class="btn" data-asset="Mr-M-Linux.deb"
+           href="https://github.com/GabrielMirandaFigueiredo/Mr-M-VST3/releases/download/v0.7.0/Mr-M-Linux.deb">
+          Baixar para Linux<small>Mr-M-Linux.deb</small></a>
+        <p class="alt">Outra distribuição?
+          <a data-asset="Mr-M-Linux.tar.gz"
+             href="https://github.com/GabrielMirandaFigueiredo/Mr-M-VST3/releases/download/v0.7.0/Mr-M-Linux.tar.gz">pacote portátil (.tar.gz)</a></p>
+      </div>
+    </div>
+    <p class="dl-note">Um clique e o download começa — sem cadastro, sem login.
+      O botão do seu sistema já vem destacado.</p>
+  </section>
+
+  <section id="instalacao" aria-labelledby="lbl-instalacao">
+    <h2 class="section-label" id="lbl-instalacao">Instalação</h2>
+    <div class="tabs" role="tablist" aria-label="Sistema operacional">
+      <button class="tab" role="tab" id="tab-windows" aria-controls="steps-windows" aria-selected="true">Windows</button>
+      <button class="tab" role="tab" id="tab-macos" aria-controls="steps-macos" aria-selected="false">Mac</button>
+      <button class="tab" role="tab" id="tab-linux" aria-controls="steps-linux" aria-selected="false">Linux</button>
+    </div>
+
+    <div class="steps active" id="steps-windows" role="tabpanel" aria-labelledby="tab-windows">
+      <ol>
+        <li><h3>Baixe o instalador</h3>
+          <p>Clique em <strong>Baixar para Windows</strong> acima e aguarde o arquivo
+            <code>Mr-M-Windows-Installer.exe</code> baixar.</p></li>
+        <li><h3>Execute e avance</h3>
+          <p>Dê dois cliques no arquivo e siga o assistente até o fim. Ele instala o plugin
+            VST3 na pasta padrão do Windows e o programa standalone, com desinstalador.</p>
+          <div class="warn"><strong>Apareceu uma tela azul do SmartScreen?</strong> É normal em
+            programas independentes novos. Clique em <strong>“Mais informações”</strong> e depois em
+            <strong>“Executar assim mesmo”</strong> para continuar.</div></li>
+        <li><h3>Abra no seu programa de música</h3>
+          <p>No REAPER (ou outra DAW), reescaneie os plugins VST3 e insira o
+            <strong>“Mr. M”</strong> numa track — o passo a passo está logo abaixo.
+            Sem DAW? Abra o <strong>Mr. M</strong> pelo menu Iniciar: ele também funciona
+            como programa independente.</p></li>
+      </ol>
+    </div>
+
+    <div class="steps" id="steps-macos" role="tabpanel" aria-labelledby="tab-macos">
+      <ol>
+        <li><h3>Baixe o instalador</h3>
+          <p>Clique em <strong>Baixar para Mac</strong> acima e aguarde o arquivo
+            <code>Mr-M-macOS.pkg</code> baixar. Funciona em Macs Intel e Apple Silicon.</p></li>
+        <li><h3>Instale</h3>
+          <p>Dê dois cliques no arquivo e siga o instalador. Ele coloca o VST3 e o AU nas
+            pastas de plugins do Mac e o programa standalone em Aplicativos.</p>
+          <div class="warn"><strong>O Mac bloqueou a abertura?</strong> O Mr. M ainda não tem
+            assinatura/notarização da Apple, então o Gatekeeper estranha na primeira vez.
+            Clique com o <strong>botão direito</strong> no arquivo e escolha <strong>“Abrir”</strong>,
+            ou libere em <strong>Ajustes do Sistema → Privacidade e Segurança</strong>.
+            Só precisa fazer isso uma vez.</div></li>
+        <li><h3>Abra no seu programa de música</h3>
+          <p>Reabra sua DAW e insira o <strong>“Mr. M”</strong> (VST3 ou AU) numa track.
+            Sem DAW? Abra o <strong>Mr. M</strong> em Aplicativos: ele também funciona
+            como programa independente.</p></li>
+      </ol>
+    </div>
+
+    <div class="steps" id="steps-linux" role="tabpanel" aria-labelledby="tab-linux">
+      <ol>
+        <li><h3>Baixe o pacote</h3>
+          <p>No Debian/Ubuntu, clique em <strong>Baixar para Linux</strong> e aguarde o
+            <code>Mr-M-Linux.deb</code>. Em outra distribuição, baixe o
+            <code>Mr-M-Linux.tar.gz</code> portátil.</p></li>
+        <li><h3>Instale</h3>
+          <p>Com o .deb: dê dois cliques e instale pela loja de aplicativos, ou rode
+            <code>sudo apt install ./Mr-M-Linux.deb</code> no terminal.
+            Com o tar.gz: extraia e rode o <code>install.sh</code> — ele copia o plugin
+            para <code>~/.vst3</code>, sem precisar de senha de administrador.</p></li>
+        <li><h3>Abra no seu programa de música</h3>
+          <p>Reescaneie os plugins VST3 na sua DAW e insira o <strong>“Mr. M”</strong>
+            numa track. Sem DAW? Rode o comando <code>mr-m</code>: ele também funciona
+            como programa independente.</p></li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="primeiro-som" aria-labelledby="lbl-som">
+    <h2 class="section-label" id="lbl-som">Primeiro Som</h2>
+    <div class="cols">
+      <div class="card">
+        <h3>No REAPER</h3>
+        <ul>
+          <li>Instale o Mr. M (passos acima).</li>
+          <li>No REAPER: <code>Options → Preferences → Plug-ins → VST</code> e clique em
+            <strong>Re-scan</strong>.</li>
+          <li>Crie uma track, clique em <strong>FX</strong>, procure por
+            <strong>“Mr. M”</strong> e insira.</li>
+          <li>Toque pelo teclado MIDI ou clique nas teclas do painel. O switch
+            <strong>MODE</strong> alterna Mono, Poly e Unison.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Outros programas</h3>
+        <p>Funciona em qualquer DAW com suporte a <strong>VST3</strong> — e, no Mac,
+          também como <strong>AU</strong> (Logic, GarageBand). Se a DAW já estava aberta
+          durante a instalação, feche e reabra para ela enxergar o plugin novo.</p>
+        <p>Sem DAW nenhuma, o <strong>standalone</strong> abre como programa comum e já
+          toca pelo teclado do computador ou MIDI.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq" aria-labelledby="lbl-faq">
+    <h2 class="section-label" id="lbl-faq">Perguntas Frequentes</h2>
+    <details>
+      <summary>É grátis mesmo? Preciso de conta?</summary>
+      <p>É grátis e não precisa de conta nenhuma — nem no GitHub. Os botões desta página
+        baixam direto, sem login.</p>
+    </details>
+    <details>
+      <summary>O Windows / antivírus reclamou do instalador. É vírus?</summary>
+      <p>O aviso do SmartScreen aparece porque o instalador é novo e ainda não tem
+        assinatura digital comercial — não porque haja algo errado com ele. O código-fonte
+        é aberto e os instaladores são gerados publicamente pelo GitHub Actions; qualquer
+        pessoa pode conferir. Para instalar: <strong>“Mais informações” → “Executar assim
+        mesmo”</strong>.</p>
+    </details>
+    <details>
+      <summary>Por que o Mac bloqueia a primeira abertura?</summary>
+      <p>Porque o pacote ainda não é assinado/notarizado pela Apple (isso exige conta paga
+        de desenvolvedor). Clique com o botão direito no arquivo → <strong>“Abrir”</strong>,
+        ou libere em Privacidade e Segurança. É só na primeira vez.</p>
+    </details>
+    <details>
+      <summary>Onde o Mr. M fica instalado?</summary>
+      <p>No Windows, o VST3 vai para <code>C:\Program Files\Common Files\VST3</code> e o
+        standalone para <code>Program Files\Mr. M</code>. No Mac, VST3/AU nas pastas de
+        plugins de <code>/Library/Audio/Plug-Ins</code> e o app em Aplicativos. No Linux
+        (.deb), VST3 em <code>/usr/lib/vst3</code> e o comando <code>mr-m</code> no sistema.</p>
+    </details>
+    <details>
+      <summary>Como desinstalo?</summary>
+      <p>No Windows, pelo desinstalador em “Adicionar ou remover programas”. No Mac, apague
+        o app de Aplicativos e os arquivos <code>Mr. M.vst3</code>/<code>Mr. M.component</code>
+        das pastas de plugins. No Linux, <code>sudo apt remove mr-m</code> (ou apague
+        <code>~/.vst3/Mr. M.vst3</code> se usou o portátil).</p>
+    </details>
+    <details>
+      <summary>Instalei, mas o plugin não aparece na DAW.</summary>
+      <p>Quase sempre é só reescanear: no REAPER, <code>Options → Preferences → Plug-ins →
+        VST → Re-scan</code>. Se a DAW estava aberta durante a instalação, feche e reabra.
+        Confira também se baixou a versão do seu sistema.</p>
+    </details>
+  </section>
+
+  <footer>
+    <div class="links">
+      <a href="https://github.com/GabrielMirandaFigueiredo/Mr-M-VST3#readme">Manual completo</a>
+      <a href="https://github.com/GabrielMirandaFigueiredo/Mr-M-VST3">Código-fonte</a>
+      <a href="https://github.com/GabrielMirandaFigueiredo/Mr-M-VST3/releases">Versões</a>
+    </div>
+    <p>Mr. M é um projeto independente, feito do zero e inspirado nos sintetizadores
+      clássicos dos anos 70. Sem afiliação com nenhum fabricante.</p>
+  </footer>
+ </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  /* --- detecção de sistema: destaca o botão e abre a aba certa --- */
+  var ua = navigator.userAgent || "";
+  var plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+  var os = null;
+  if (/Win/i.test(plat) || /Windows/i.test(ua)) os = "windows";
+  else if (/Mac/i.test(plat) || /Macintosh|Mac OS X/i.test(ua)) os = "macos";
+  else if (/Linux|X11/i.test(plat) || /Linux/i.test(ua)) os = "linux";
+
+  function selectTab(name){
+    ["windows","macos","linux"].forEach(function(n){
+      var tab = document.getElementById("tab-"+n);
+      var panel = document.getElementById("steps-"+n);
+      var on = (n === name);
+      tab.setAttribute("aria-selected", on ? "true" : "false");
+      panel.classList.toggle("active", on);
+    });
+  }
+  ["windows","macos","linux"].forEach(function(n){
+    document.getElementById("tab-"+n).addEventListener("click", function(){ selectTab(n); });
+  });
+
+  if (os) {
+    var card = document.querySelector('.dl-card[data-os="'+os+'"]');
+    if (card) {
+      card.classList.add("detected");
+      var btn = card.querySelector(".btn");
+      if (btn) btn.classList.add("primary");
+    }
+    selectTab(os);
+  } else {
+    var winBtn = document.querySelector('.dl-card[data-os="windows"] .btn');
+    if (winBtn) winBtn.classList.add("primary");
+  }
+
+  /* --- links sempre na Release mais recente (fallback: v0.7.0) --- */
+  fetch("https://api.github.com/repos/GabrielMirandaFigueiredo/Mr-M-VST3/releases/latest",
+        {headers: {"Accept": "application/vnd.github+json"}})
+    .then(function(r){ if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(function(rel){
+      if (!rel || !rel.tag_name || !rel.assets) return;
+      var byName = {};
+      rel.assets.forEach(function(a){ byName[a.name] = a.browser_download_url; });
+      document.querySelectorAll("[data-asset]").forEach(function(el){
+        var url = byName[el.getAttribute("data-asset")];
+        if (url) el.setAttribute("href", url);
+      });
+      var v = document.getElementById("version");
+      if (v) v.textContent = rel.tag_name;
+    })
+    .catch(function(){ /* mantém os links fixos da v0.7.0 */ });
+})();
+</script>
+</body>
+</html>
