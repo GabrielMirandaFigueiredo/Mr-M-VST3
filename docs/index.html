@@ -92,6 +92,17 @@
   .hero p.lead strong{color:var(--orange-hi); font-weight:600}
   .hero .meta{color:var(--ink-faint); font-size:14.5px; margin:8px 0 0}
   .hero .meta .version{color:var(--ink-dim); font-weight:600}
+  .coffee-btn{display:inline-flex; align-items:center; gap:12px; margin:20px auto 4px;
+    text-decoration:none; font-family:var(--font-display); text-transform:uppercase;
+    letter-spacing:.14em; font-weight:700; font-size:20px; padding:16px 34px 14px;
+    border-radius:999px; color:#fff6e8;
+    background:linear-gradient(180deg,var(--orange-hi) 0%,var(--orange) 48%,var(--orange-deep) 52%,#96490f 100%);
+    box-shadow:0 5px 0 #5e2d07, 0 14px 28px rgba(224,123,42,.35), inset 0 1px 0 rgba(255,255,255,.35);
+    transition:transform .06s ease, box-shadow .06s ease, filter .15s ease}
+  .coffee-btn:hover{filter:brightness(1.12)}
+  .coffee-btn:active{transform:translateY(3px); box-shadow:0 2px 0 #5e2d07, 0 6px 14px rgba(224,123,42,.35)}
+  .coffee-btn svg{width:30px; height:30px; flex:none}
+  #apoio{scroll-margin-top:20px}
   .panel-shot{margin:26px auto 4px; max-width:940px}
   .panel-shot img{width:100%; height:auto; display:block; border-radius:10px;
     box-shadow:0 24px 50px rgba(0,0,0,.6), 0 0 0 1px rgba(0,0,0,.8)}
@@ -243,6 +254,7 @@
       refeito do zero para o seu computador — com modos <strong>Mono, Poly e Unison</strong>
       e <strong>reverb de mola</strong> no Output.</p>
     <p class="meta">Grátis · Sem conta · Windows, Mac e Linux · Versão atual: <span class="version" id="version">v0.7.0</span></p>
+    <p><a class="coffee-btn" href="#apoio"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M8 18h26v10a10 10 0 0 1-10 10h-6A10 10 0 0 1 8 28z" fill="#fff6e8"/><path d="M34 20h3a6 6 0 0 1 0 12h-4" fill="none" stroke="#fff6e8" stroke-width="3.5"/><ellipse cx="21" cy="18" rx="13" ry="2.6" fill="#5a3418"/><path d="M16 12c0-3 3-3 3-6M24 12c0-3 3-3 3-6" fill="none" stroke="#fff6e8" stroke-width="2.6" stroke-linecap="round" opacity=".85"/><path d="M7 42h30" stroke="#fff6e8" stroke-width="3" stroke-linecap="round"/></svg><span id="coffee-label">Me pague um café</span></a></p>
     <figure class="panel-shot">
       <img src="images/painel.svg" alt="Painel do Mr. M: gabinete de madeira, knobs e switches como nos sintetizadores clássicos dos anos 70, teclado de 44 teclas e rodas de pitch e modulação." width="1280" height="860">
       <figcaption>Gabinete de madeira sob luz quente de estúdio, painel preto, switches gangorra e as adições ao painel clássico: o switch Mono/Poly/Unison e o knob REVERB de mola.</figcaption>
@@ -431,7 +443,7 @@
     </details>
   </section>
 
-  <footer>
+  <footer id="apoio">
     <div class="links">
       <a href="https://github.com/GabrielMirandaFigueiredo/Mr-M-VST3#readme">Manual completo</a>
       <a href="https://github.com/GabrielMirandaFigueiredo/Mr-M-VST3">Código-fonte</a>
@@ -557,6 +569,7 @@
       ["Como desinstalo?",'No Windows, pelo desinstalador em “Adicionar ou remover programas”. No Mac, apague o app de Aplicativos e os arquivos <code>Mr. M.vst3</code>/<code>Mr. M.component</code> das pastas de plugins. No Linux, <code>sudo apt remove mr-m</code> (ou apague <code>~/.vst3/Mr. M.vst3</code> se usou o portátil).'],
       ["Instalei, mas o plugin não aparece na DAW.",'Quase sempre é só reescanear: no REAPER, <code>Options → Preferences → Plug-ins → VST → Re-scan</code>. Se a DAW estava aberta durante a instalação, feche e reabra. Confira também se baixou a versão do seu sistema.']],
     footLinks:["Manual completo","Código-fonte","Versões","Sugerir melhoria"],
+    coffeeBtn:"Me pague um café",
     support:"Se o Mr. M te ajudou a fazer música, uma contribuição ajuda a manter os plugins da Yaguareté Audio gratuitos e em desenvolvimento.",
     revolutText:"Fora do Brasil? Apoie via <strong>Revolut</strong> (dólar e outras moedas — valor e moeda você escolhe na tela da Revolut):",
     revolutBtn:"Doar via Revolut", revolutAlt:"QR code Revolut para apoiar a Yaguareté Audio",
@@ -606,6 +619,7 @@
       ["How do I uninstall?",'On Windows, through the uninstaller in “Add or remove programs”. On Mac, delete the app from Applications and the <code>Mr. M.vst3</code>/<code>Mr. M.component</code> files from the plugin folders. On Linux, <code>sudo apt remove mr-m</code> (or delete <code>~/.vst3/Mr. M.vst3</code> if you used the portable package).'],
       ["I installed it, but the plugin does not show up in the DAW.",'Almost always it is just a rescan: in REAPER, <code>Options → Preferences → Plug-ins → VST → Re-scan</code>. If the DAW was open during installation, close and reopen it. Also check you downloaded the version for your system.']],
     footLinks:["Full manual","Source code","Versions","Suggest an improvement"],
+    coffeeBtn:"Donate",
     support:"If Mr. M helped you make music, a contribution helps keep Yaguareté Audio plugins free and in development.",
     revolutText:"Outside Brazil? Support via <strong>Revolut</strong> (dollars and other currencies — you choose the amount and currency on the Revolut screen):",
     revolutBtn:"Donate via Revolut", revolutAlt:"Revolut QR code to support Yaguareté Audio",
@@ -655,6 +669,7 @@
       ["¿Cómo lo desinstalo?",'En Windows, con el desinstalador en “Agregar o quitar programas”. En Mac, borra la app de Aplicaciones y los archivos <code>Mr. M.vst3</code>/<code>Mr. M.component</code> de las carpetas de plugins. En Linux, <code>sudo apt remove mr-m</code> (o borra <code>~/.vst3/Mr. M.vst3</code> si usaste el portátil).'],
       ["Lo instalé, pero el plugin no aparece en el DAW.",'Casi siempre es solo reescanear: en REAPER, <code>Options → Preferences → Plug-ins → VST → Re-scan</code>. Si el DAW estaba abierto durante la instalación, ciérralo y reábrelo. Comprueba también que descargaste la versión de tu sistema.']],
     footLinks:["Manual completo","Código fuente","Versiones","Sugerir una mejora"],
+    coffeeBtn:"Me pague un café",
     support:"Si Mr. M te ayudó a hacer música, una contribución ayuda a mantener los plugins de Yaguareté Audio gratuitos y en desarrollo.",
     revolutText:"¿Fuera de Brasil? Apoya vía <strong>Revolut</strong> (dólares y otras monedas — eliges el monto y la moneda en la pantalla de Revolut):",
     revolutBtn:"Donar vía Revolut", revolutAlt:"Código QR de Revolut para apoyar a Yaguareté Audio",
@@ -681,6 +696,7 @@
     q(".plaque .sub").textContent = t.sub;
     q(".hero .lead").innerHTML = t.lead;
     q(".hero .meta").innerHTML = t.meta.replace("%V%", version);
+    var cl=document.getElementById("coffee-label"); if(cl) cl.textContent=t.coffeeBtn;
     q(".panel-shot figcaption").textContent = t.caption;
     q("#lbl-download").textContent = t.lblDownload;
     q("#lbl-instalacao").textContent = t.lblInstall;
