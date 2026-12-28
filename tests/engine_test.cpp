@@ -1346,6 +1346,51 @@ int main() {
               "feedback: overdrive progressivo (curva LOW)", r10 / r0);
         check(lampFb >= 1.0, "feedback: lampada acende no topo", lampFb);
     }
+
+    // --- v0.7.4 Settings ---
+    {
+        auto render = [](Params p, int note, double vel, double secs) {
+            Engine e; e.setParams(p); e.prepare(48000.0); e.setParams(p);
+            e.noteOn(note, vel);
+            std::vector<float> a((size_t)(48000 * secs));
+            for (auto& x : a) x = (float)e.processSample();
+            return a;
+        };
+        Params base; base.driftCents = 0; base.ampEnv = {0.003,0.1,1.0,0.1};
+        double rBase = rms(render(base, 57, 0.9, 1.0), 24000, 48000);
+        Params eco = base; eco.ecoMode = true;
+        double rEco = rms(render(eco, 57, 0.9, 1.0), 24000, 48000);
+        check(rEco > rBase * 0.8 && rEco < rBase * 1.25, "eco 2x: nivel compativel", rEco/rBase);
+        Params gain = base; gain.outputGainDb = -6.0; gain.volume = 0.4;
+        Params gain0 = base; gain0.volume = 0.4;
+        double ratio = rms(render(gain,57,0.9,1.0),24000,48000)
+                     / rms(render(gain0,57,0.9,1.0),24000,48000);
+        check(ratio > 0.45 && ratio < 0.56, "output gain -6 dB ~ metade", ratio);
+        Params vel = base; vel.velocityAmount = 1.0;
+        double vLow = rms(render(vel,57,0.25,1.0),24000,48000);
+        Params velOff = vel; velOff.velocityEnabled = false;
+        double vOff = rms(render(velOff,57,0.25,1.0),24000,48000);
+        check(vLow < vOff * 0.45, "velocity on reduz; off ignora", vLow/vOff);
+        Params velSoft = vel; velSoft.velocityCurve = 1;
+        double vSoft = rms(render(velSoft,57,0.25,1.0),24000,48000);
+        check(vSoft > vLow * 1.5, "velocity curva Soft > Linear", vSoft/vLow);
+        // Pitch bend alem de 7 (range editavel no processor)
+        Engine e; e.setParams(base); e.prepare(48000.0); e.setParams(base);
+        e.setPitchBend(24.0); e.noteOn(57, 0.9);
+        for (int i=0;i<48000;i++) e.processSample();
+        check(e.currentPitchBendSemis() > 23.0, "pitch bend ate 24 st", e.currentPitchBendSemis());
+        // Eco alternando com nota segurada: sem NaN nem salto absurdo
+        Engine e2; e2.setParams(base); e2.prepare(48000.0); e2.setParams(base);
+        e2.noteOn(57, 0.9);
+        double prev=0, maxJump=0; bool finite=true;
+        for (int i=0;i<96000;i++) {
+            if (i==48000) { Params q=base; q.ecoMode=true; e2.setParams(q); }
+            double y=e2.processSample(); finite = finite && std::isfinite(y);
+            if (i>47000 && i<49000) maxJump=std::max(maxJump, std::abs(y-prev));
+            prev=y;
+        }
+        check(finite && maxJump < 0.25, "eco ao vivo: fade anti-clique", maxJump);
+    }
     std::printf(failures ? "\n%d teste(s) falharam\n" : "\nTodos os testes passaram\n", failures);
     return failures ? 1 : 0;
 }

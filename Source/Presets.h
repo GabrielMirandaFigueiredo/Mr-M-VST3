@@ -32,6 +32,14 @@
 
 namespace mrm::presets {
 
+// Settings globais (v0.7.4): nunca entram nem saem de preset.
+inline bool isSettingsId(const std::string& id) {
+    static const char* ids[] = {"pitchBendRange", "velocityOn",
+        "velocityCurve", "masterTune", "quality", "outputGain"};
+    for (auto* s : ids) if (id == s) return true;
+    return false;
+}
+
 struct Preset {
     juce::String name;
     juce::String category;     // "Bass"/"Lead"/"Keys/Pads"/"FX"/"User"
@@ -117,6 +125,7 @@ inline std::optional<Preset> presetFromJson(const juce::String& text) {
     p.reference = juce::String::fromUTF8(root.getString("reference").c_str());
     p.description = juce::String::fromUTF8(root.getString("description").c_str());
     for (const auto& [id, value] : params->object) {
+        if (isSettingsId(id)) continue;
         if (value.isNumber() && std::isfinite(value.number))
             p.params[id] = value.number;
         else if (value.isBool())
@@ -185,10 +194,16 @@ inline Preset captureCurrent(juce::AudioProcessorValueTreeState& apvts,
     p.name = name;
     p.category = "User";
     p.isUser = true;
+    // Settings globais (v0.7.4) nao entram no preset: pitch range,
+    // velocity, master tune, qualidade e output gain sao do musico,
+    // nao do timbre. (unisonDetune/velocity amount/drift/legato ja
+    // entravam antes e continuam entrando.)
     for (auto* param : apvts.processor.getParameters()) {
-        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(param))
-            p.params[ranged->paramID.toStdString()] =
-                ranged->convertFrom0to1(ranged->getValue());
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(param)) {
+            if (!isSettingsId(ranged->paramID.toStdString()))
+                p.params[ranged->paramID.toStdString()] =
+                    ranged->convertFrom0to1(ranged->getValue());
+        }
     }
     return p;
 }
@@ -200,6 +215,7 @@ inline Preset captureCurrent(juce::AudioProcessorValueTreeState& apvts,
 inline void applyPreset(juce::AudioProcessorValueTreeState& apvts,
                         const Preset& preset) {
     for (const auto& [id, value] : preset.params) {
+        if (isSettingsId(id)) continue;
         if (auto* param = apvts.getParameter(id))
             param->setValueNotifyingHost(param->convertTo0to1((float)value));
     }

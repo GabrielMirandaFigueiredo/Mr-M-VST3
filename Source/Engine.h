@@ -191,6 +191,11 @@ struct Params {
     bool oscModOn = false;
     bool filterModOn = false;
     double velocityAmount = 0.0;    // extra de automacao; original nao tem
+    bool velocityEnabled = true;    // Settings: off = velocity ignorada
+    int velocityCurve = 0;          // 0=Linear 1=Soft(sqrt) 2=Hard(v^2)
+    double masterTuneCents = 0.0;   // Settings: referencia A4 (0 = 440 Hz)
+    bool ecoMode = false;           // Settings: oversampling 2x (CPU leve)
+    double outputGainDb = 0.0;      // Settings: ganho final pos-VOLUME
     // Saida (secao OUTPUT do painel): VOLUME principal, REVERB de mola
     // (knob que era o VOLUME do PHONES decorativo; ciclo 5), switches
     // MAIN OUTPUT e POWER e o tom de referencia A-440. O ganho efetivo
@@ -213,6 +218,8 @@ struct Params {
 // retorno em paralelo depois deste ganho, nao atenuador em serie.
 inline double outputGain(const Params& p) {
     if (!p.powerOn || !p.mainOn) return 0.0;
+    // outputGainDb NAO entra aqui: e trim final depois do reverb,
+    // fora do laco de feedback (ver processSample).
     return clampd(p.volume, 0.0, 1.0);
 }
 
@@ -656,9 +663,43 @@ public:
     static constexpr int kMaxVoices = 8;
     static constexpr int kUnisonVoices = 4;
 
+    // (Re)configura tudo que depende da taxa oversampled. Chamado no
+    // prepare e ao alternar High(4x)/Eco(2x) nos Settings: so limpa o
+    // FIR e os filtros do external -- vozes/envelopes seguem tocando.
+    void configureOversampling() {
+        oversampleFactor = params.ecoMode ? 2 : kOversample;
+        osSr = sr * oversampleFactor;
+        auto keepState = [](Biquad& b, auto&& setCoeffs) {
+            double x1=b.x1,x2=b.x2,y1=b.y1,y2=b.y2;
+            setCoeffs();
+            b.x1=x1; b.x2=x2; b.y1=y1; b.y2=y2;
+        };
+        keepState(extHp, [&]{ extHp.highpass(130.0, 0.707, osSr); });
+        keepState(extMidPre, [&]{ extMidPre.peaking(650.0, 0.9, 1.5, osSr); });
+        keepState(extMidPost, [&]{ extMidPost.peaking(900.0, 0.75, 0.0, osSr); });
+        keepState(extLp, [&]{ extLp.lowpass(7000.0, 0.707, osSr); });
+        noiseWhiteLpCoeff = 1.0 - std::exp(-2.0 * kPi * 14000.0 / osSr);
+        noisePinkHpCoeff = std::exp(-2.0 * kPi * 28.0 / osSr);
+        double srRatio = sr / 48000.0;
+        double osRatio = (double)kOversample / oversampleFactor;
+        noiseWhiteComp = std::pow(srRatio, 0.55) * std::pow(osRatio, 0.55);
+        noisePinkComp = std::pow(srRatio, 0.10) * std::pow(osRatio, 0.10);
+        // Decimadores pre-computados no prepare: trocar Eco/High na
+        // thread de audio so copia 63 coeficientes (sem alocacao nem
+        // trigonometria) e mantem o estado do FIR/biquads.
+        if ((int)firHigh.size() == 63 && (int)firEco.size() == 63)
+            fir = params.ecoMode ? firEco : firHigh;
+        else
+            buildDecimator();
+        if ((int)firState.size() != 63) firState.assign(63, 0.0);
+        ecoFadeRemaining = (int)(0.005 * sr);  // fade curto anti-clique
+        ecoFadeTotal = ecoFadeRemaining;
+    }
+
     void prepare(double sampleRate) {
         sr = sampleRate;
-        osSr = sr * kOversample;
+        oversampleFactor = params.ecoMode ? 2 : kOversample;
+        osSr = sr * oversampleFactor;
         for (auto& v : voices) {
             v.filterEnv.prepare(sr);
             v.ampEnv.prepare(sr);
@@ -670,14 +711,6 @@ public:
         // External input na taxa oversampled: acoplamento AC (~72 Hz,
         // corta subgrave como os capacitores do pre), enfase de medios
         // antes do clip e domada de agudos depois (carater overdrive).
-        extHp.highpass(130.0, 0.707, osSr);
-        extMidPre.peaking(650.0, 0.9, 1.5, osSr);
-        extMidPost.peaking(900.0, 0.75, 0.0, osSr);
-        extLp.lowpass(7000.0, 0.707, osSr);
-        // Banda do branco analogico e desvio grave do pink (circuito
-        // real nao e ideal nas extremas).
-        noiseWhiteLpCoeff = 1.0 - std::exp(-2.0 * kPi * 14000.0 / osSr);
-        noisePinkHpCoeff = std::exp(-2.0 * kPi * 28.0 / osSr);
         // Suavizacao das rodas (tau ~4 ms): degrau de CC1 (7 bits) e a
         // volta seca da pitch wheel viram rampa curta, sem lag perceptivel.
         wheelCoeff = 1.0 - std::exp(-1.0 / (0.004 * sr));
@@ -690,15 +723,15 @@ public:
         // empiricos que igualam os tres SRs dentro de ~0,4 dB no nivel
         // maximo (o do branco e maior que 0,5 porque compensar sobe o
         // pico pre-ladder e a saturacao da entrada come parte do ganho):
-        double srRatio = sr / 48000.0;
-        noiseWhiteComp = std::pow(srRatio, 0.55);
-        noisePinkComp = std::pow(srRatio, 0.10);
         // Reverb de mola: buffers/coeficientes p/ este sample rate
         // (atrasos em ms e RT60 constantes entre 44,1 e 192 kHz) e
         // suavizacao do knob REVERB (tau ~20 ms, sem zipper).
         reverb.prepare(sr);
         reverbMixCoeff = 1.0 - std::exp(-1.0 / (0.020 * sr));
-        buildDecimator();
+        buildDecimatorFor(4, firHigh);
+        buildDecimatorFor(2, firEco);
+        configureOversampling();
+        ecoFadeRemaining = 0;
         reset();
     }
 
@@ -745,10 +778,20 @@ public:
         reverb.reset();
         reverbMixSm = 0.0;   // nasce em bypass exato (default 0)
         reverbGate = 0.0;    // sobe em ~5 ms se POWER/MAIN ligados
+        outputTrimSm = std::pow(10.0, clampd(params.outputGainDb, -24.0, 12.0) / 20.0);
     }
 
     void setParams(const Params& p) {
-        if (p.mode == params.mode) { params = p; return; }
+        bool ecoChanged = (p.ecoMode != params.ecoMode);
+        if (p.mode == params.mode) {
+            params = p;
+            if (ecoChanged) configureOversampling();
+            if (params.mode == 2)  // detune do Unison ao vivo
+                for (int i = 0; i < kUnisonVoices; ++i)
+                    voices[(size_t)i].detuneCents =
+                        params.unisonDetuneCents * (2.0 * i / (kUnisonVoices - 1) - 1.0);
+            return;
+        }
         // Troca de modo preservando as notas seguradas (inclusive as
         // sustentadas so pelo pedal): captura, silencia as vozes do modo
         // antigo e re-dispara as mesmas notas no modo novo. Ate a v0.7 a
@@ -769,6 +812,7 @@ public:
             v.filterEnv.noteOff(); v.ampEnv.noteOff();
         }
         params = p;
+        if (ecoChanged) configureOversampling();
         for (auto& h : held) {
             noteOn(h.note, h.velocity);
             if (!h.keyDown) markPedalHeld(h.note);  // pedal continua mandando
@@ -785,7 +829,7 @@ public:
     const Params& getParams() const { return params; }
     // Alvos das rodas; o valor aplicado e suavizado por amostra (tau
     // ~4 ms) em processSample. Original: +-7 semitons.
-    void setPitchBend(double semis) { pitchBendTargetSemis = clampd(semis, -7.0, 7.0); }
+    void setPitchBend(double semis) { pitchBendTargetSemis = clampd(semis, -24.0, 24.0); }
     void setModWheel(double v) { modWheelTarget = clampd(v, 0.0, 1.0); }
     double currentPitchBendSemis() const { return pitchBendSemis; }
     double currentModWheel() const { return modWheel; }
@@ -942,7 +986,7 @@ public:
         // vibrato. Wheel em 0 = nenhuma modulacao (service manual 5.37:
         // "no modulation should be evident").
         double wheelSq = modWheel * modWheel;
-        double baseCents = params.tuneCents + pitchBendSemis * 100.0;
+        double baseCents = params.tuneCents + params.masterTuneCents + pitchBendSemis * 100.0;
 
         // Suavizacao so dos knobs (cutoff base tau~5 ms, emphasis tau~2 ms);
         // envelope/keyboard/modulacao entram sem borrar.
@@ -1002,8 +1046,8 @@ public:
         // assimetrico -> domada pos-clip. A lampada le o drive linear
         // do amplificador (antes do switch): responde desligado.
         double knob = clampd(params.extLevel, 0.0, 1.0);
-        for (int sIdx = 0; sIdx < kOversample; ++sIdx) {
-            double frac = (sIdx + 1.0) / kOversample;
+        for (int sIdx = 0; sIdx < oversampleFactor; ++sIdx) {
+            double frac = (sIdx + 1.0) / oversampleFactor;
             double x = prevExtRaw + (extRaw - prevExtRaw) * frac;
             x = extHp.process(x);
             x = extMidPre.process(x);
@@ -1029,7 +1073,7 @@ public:
             }
 
         double osSum = 0.0;
-        for (int s = 0; s < kOversample; ++s) {
+        for (int s = 0; s < oversampleFactor; ++s) {
             osSum = 0.0;
             for (int i = 0; i < kMaxVoices; ++i) {
                 Voice& v = voices[(size_t)i];
@@ -1051,7 +1095,7 @@ public:
         double a440Target = params.a440On ? kA440Level * gain : 0.0;
         a440Gain += (a440Target - a440Gain)
                   * (1.0 - std::exp(-1.0 / (0.005 * sr)));
-        a440Phase += 440.0 / sr;
+        a440Phase += 440.0 * std::pow(2.0, params.masterTuneCents / 1200.0) / sr;
         if (a440Phase >= 1.0) a440Phase -= 1.0;
         y += a440Gain * std::sin(2.0 * kPi * a440Phase);
         // Teto suave: acordes/unison/feedback nao estouram, mono fica intacto.
@@ -1087,12 +1131,18 @@ public:
         reverbGate += (gateTarget - reverbGate)
                     * (1.0 - std::exp(-1.0 / (0.005 * sr)));
         double out = dc;
+        // Trim final (Settings): depois do seco, antes do teto; nao
+        // alimenta feedback nem envio do reverb. Suavizado ~10 ms.
+        double trimTarget = std::pow(10.0, clampd(params.outputGainDb, -24.0, 12.0) / 20.0);
+        outputTrimSm += (trimTarget - outputTrimSm)
+                      * (1.0 - std::exp(-1.0 / (0.010 * sr)));
         if (reverbMixSm > 0.0) {
             double wet = reverb.process(dc);
             double wetGain = kReverbMaxWetGain
                            * std::pow(reverbMixSm, 1.5) * reverbGate;
             out = dc + wetGain * wet;
         }
+        out *= outputTrimSm;
         // Teto final suave DEPOIS do DC blocker (e do retorno do
         // reverb): o diferenciador dele podia passar de 1,0 (1,118
         // medido com feedback maximo) mesmo com o teto de 0,9 antes.
@@ -1101,6 +1151,11 @@ public:
         double mag = std::abs(out);
         if (mag > 0.9)
             out = std::copysign(0.9 + 0.09 * std::tanh((mag - 0.9) / 0.09), out);
+        if (ecoFadeRemaining > 0 && ecoFadeTotal > 0) {
+            double t = 1.0 - (double)ecoFadeRemaining / ecoFadeTotal;
+            out *= std::abs(2.0 * t - 1.0);  // dip de 5 ms na troca Eco
+            --ecoFadeRemaining;
+        }
         if (!std::isfinite(out)) out = 0.0;
         return out;
     }
@@ -1214,7 +1269,7 @@ private:
             } else {
                 // Control off: fora do teclado, do pitch bend e da modulacao;
                 // FREQUENCY expande de +-7 st para +-3 oitavas.
-                double cents = params.tuneCents
+                double cents = params.tuneCents + params.masterTuneCents
                              + params.detuneCents[2] * (3600.0 / 700.0)
                              + v.oscs[2].drift;
                 freq3 = kOsc3FreeBaseHz
@@ -1261,7 +1316,11 @@ private:
         if (params.filterModOn)
             cutoff *= std::pow(2.0, kModFilterOctaves * wheelSq * modSig);
         double filtered = v.ladder.process(input, cutoff, v.smoothedRes, osSr);
-        double velGain = 1.0 - params.velocityAmount + params.velocityAmount * v.velocity;
+        double vel = clampd(v.velocity, 0.0, 1.0);
+        if (params.velocityCurve == 1) vel = std::sqrt(vel);
+        else if (params.velocityCurve == 2) vel = vel * vel;
+        double velAmt = params.velocityEnabled ? clampd(params.velocityAmount, 0.0, 1.0) : 0.0;
+        double velGain = 1.0 - velAmt + velAmt * vel;
         return filtered * v.aEnv * velGain;
     }
 
@@ -1325,11 +1384,12 @@ private:
     }
 
     // Decimador FIR (sinc janelado Blackman), corte ~20 kHz na taxa do host.
-    void buildDecimator() {
+    void buildDecimator() { buildDecimatorFor(oversampleFactor, fir); }
+    void buildDecimatorFor(int factor, std::vector<double>& coeffs) {
         const int taps = 63;
-        fir.assign(taps, 0.0);
-        firState.assign(taps, 0.0);
-        double fc = std::min(20000.0, sr * 0.45) / osSr;
+        coeffs.assign(taps, 0.0);
+        auto& fir = coeffs;
+        double fc = std::min(20000.0, sr * 0.45) / (sr * factor);
         double sum = 0.0;
         for (int i = 0; i < taps; ++i) {
             double m = i - (taps - 1) / 2.0;
@@ -1359,6 +1419,7 @@ private:
 
     Params params;
     double sr = 48000.0, osSr = 192000.0;
+    int oversampleFactor = kOversample;  // 4=High, 2=Eco (Settings)
     std::array<Voice, kMaxVoices> voices;
     std::vector<NoteState> notes;  // pilha do mono/unison
     bool sustainPedal = false;     // CC64
@@ -1385,7 +1446,9 @@ private:
     double reverbMixSm = 0.0;             // mix suavizado (0 = bypass)
     double reverbMixCoeff = 0.001;        // tau ~20 ms (prepare recalcula)
     double reverbGate = 0.0;              // POWER/MAIN sobre o retorno
-    std::vector<double> fir, firState;
+    double outputTrimSm = 1.0;            // trim final suavizado
+    std::vector<double> fir, firState, firHigh, firEco;
+    int ecoFadeRemaining = 0, ecoFadeTotal = 0;
     int firPos = 0;
     uint32_t rngState = 0x9E3779B9u;
 };

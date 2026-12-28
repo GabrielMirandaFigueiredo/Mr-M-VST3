@@ -25,6 +25,8 @@ int main(int argc, char** argv) {
     const int height = (int)std::round(
         (double)width * MrMEditor::kLogicalHeight / MrMEditor::kLogicalWidth);
     MrMEditor editor(processor);
+    if (argc > 4 && juce::String(argv[4]) == "settings")
+        editor.openSettings();
     editor.setBounds(0, 0, width, height);
     editor.resized();
 

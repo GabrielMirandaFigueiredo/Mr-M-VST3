@@ -49,12 +49,35 @@ public:
     // (1,0 = limiar de acendimento; ver Engine.h kOverloadThreshold).
     std::atomic<float> overloadLevel{0.0f};
 
+    // --- MIDI Learn / Settings (v0.7.4) ---
+    // Mapa CC -> parametro (um CC por parametro; atribuir um CC ja
+    // usado move a atribuicao). CCs reservados (64 sustain, 120/121/
+    // 123) nao sao aprendiveis. O mapa vive no estado da DAW
+    // (propriedade "midiCcMap"), nao nos presets.
+    void beginMidiLearn(const juce::String& paramId);
+    void cancelMidiLearn();
+    juce::String midiLearnTargetId() const;
+    int ccForParam(const juce::String& paramId) const;   // -1 = sem CC
+    void setCcForParam(const juce::String& paramId, int cc);  // cc<0 limpa
+    void flushMidiMapToState();
+    static bool isReservedCc(int cc) {
+        return cc == 64 || cc == 120 || cc == 121 || cc == 123;
+    }
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     mrm::Params readParams();
     float getFloat(const char* id) const;
     bool getBool(const char* id) const;
     int getChoice(const char* id) const;
+
+    int paramIndexForId(const juce::String& id) const;
+    bool applyMidiCc(int cc, int value);
+    std::vector<juce::String> midiParamIds;
+    static constexpr int kMaxMidiParams = 96;
+    std::atomic<int> ccByParam[kMaxMidiParams];
+    std::atomic<int> midiLearnIndex{-1};
+    std::atomic<bool> midiMapDirty{false};
 
     mrm::Engine engine;
     double currentSampleRate = 48000.0;

@@ -8,3 +8,14 @@
 - Switches Opção A integrados e aprovados por Gabriel em 27/12/2026 21h12 ("perfeito").
 - External/noise v2 (recalibrado pelos vídeos, escala LOW) aprovado por Gabriel em 27/12/2026 21h16.
 - Gabriel (27/12 21h21): depois acrescentar link Buy Me a Coffee final e Pix nas páginas, quando ele terminar o cadastro.
+- Botão discreto "Buy me a coffee" na barra de presets do plugin, abrindo página de doações (Pix/PayPal). Pedido de Gabriel em 27/12/2026 22h59.
+
+
+## v0.7.4 (montada em 28/12/2026, aguardando aprovação do Gabriel)
+- MIDI Learn (botão direito em qualquer parâmetro), Settings com
+  todos os CCs editáveis, pitch bend range 0–24 st (padrão 7),
+  velocity on/off+curva, master tune A4, qualidade High 4x/Eco 2x,
+  unison detune ao vivo, output gain (trim final).
+- Botão Donate na barra (Pix copia-e-cola / Revolut / página).
+- Logo onça em madrepérola entalhada na madeira (posição aprovada).
+- Settings fora dos presets; mapa CC no estado da DAW.

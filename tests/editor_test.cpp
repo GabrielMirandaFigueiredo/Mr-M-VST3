@@ -539,6 +539,62 @@ int main() {
             ->setValueNotifyingHost(0.0f);
         MessageManager::getInstance()->runDispatchLoopUntil(50);
     }
+
+    // --- v0.7.4: Settings, MIDI Learn, estado ---
+    {
+        check(processor.apvts.getParameter("pitchBendRange") != nullptr
+              && processor.apvts.getParameter("quality") != nullptr
+              && processor.apvts.getParameter("outputGain") != nullptr,
+              "settings: parametros existem");
+        // Learn: arma, CC chega no processBlock, mapeia e aplica
+        processor.beginMidiLearn("cutoff");
+        check(processor.midiLearnTargetId() == "cutoff", "midi learn: armado");
+        AudioBuffer<float> buf(2, 64); buf.clear();
+        MidiBuffer midi;
+        midi.addEvent(MidiMessage::controllerEvent(1, 74, 127), 0);
+        processor.processBlock(buf, midi);
+        check(processor.ccForParam("cutoff") == 74, "midi learn: CC74 mapeado",
+              processor.ccForParam("cutoff"));
+        MidiBuffer midiApply;
+        midiApply.addEvent(MidiMessage::controllerEvent(1, 74, 127), 0);
+        processor.processBlock(buf, midiApply);
+        check(processor.apvts.getRawParameterValue("cutoff")->load() > 15000.0f,
+              "midi learn: CC aplicou no parametro",
+              processor.apvts.getRawParameterValue("cutoff")->load());
+        // CC reservado nao aprende
+        processor.beginMidiLearn("emphasis");
+        MidiBuffer midi2;
+        midi2.addEvent(MidiMessage::controllerEvent(1, 64, 127), 0);
+        processor.processBlock(buf, midi2);
+        check(processor.ccForParam("emphasis") == -1
+              && processor.midiLearnTargetId() == "emphasis",
+              "midi learn: CC64 reservado recusado");
+        processor.cancelMidiLearn();
+        // Estado: mapa sobrevive a salvar/recarregar
+        MemoryBlock state; processor.getStateInformation(state);
+        MrMProcessor other; other.prepareToPlay(48000.0, 512);
+        other.setStateInformation(state.getData(), (int)state.getSize());
+        check(other.ccForParam("cutoff") == 74, "midi learn: mapa no estado",
+              other.ccForParam("cutoff"));
+        // Settings nao entram no preset capturado
+        auto preset = mrm::presets::captureCurrent(processor.apvts, "Teste");
+        check(preset.params.count("pitchBendRange") == 0
+              && preset.params.count("quality") == 0
+              && preset.params.count("cutoff") == 1,
+              "settings: fora do preset");
+        // Painel Settings abre e renderiza
+        MrMEditor editor(processor);
+        editor.setBounds(0, 0, 1280, MrMEditor::kLogicalHeight);
+        editor.openSettings();
+        MessageManager::getInstance()->runDispatchLoopUntil(100);
+        std::function<bool(Component&)> hasSettings = [&](Component& c) {
+            if (c.getComponentID() == "settingsPanel") return true;
+            for (auto* child : c.getChildren())
+                if (hasSettings(*child)) return true;
+            return false;
+        };
+        check(hasSettings(editor), "settings: painel abre");
+    }
     // Tamanho lembrado: novo editor abre na largura salva.
     processor.apvts.state.setProperty("editorWidth", 1024, nullptr);
     {

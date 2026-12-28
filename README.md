@@ -3,7 +3,7 @@
 <p align="center"><img src="docs/logo/logo-opcao1.svg?v=2" width="180" alt="Yaguareté Audio"></p>
 
 <p align="center">
-  <a href="https://gabrielmirandafigueiredo.github.io/Mr-M-VST3/"><img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_DOWNLOAD-Mr._M_v0.7.3-e07b2a?style=for-the-badge" alt="Download" height="48"></a>
+  <a href="https://gabrielmirandafigueiredo.github.io/Mr-M-VST3/"><img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_DOWNLOAD-Mr._M_v0.7.4-e07b2a?style=for-the-badge" alt="Download" height="48"></a>
 </p>
 
 <p align="center"><b><a href="https://gabrielmirandafigueiredo.github.io/Mr-M-VST3/">⬇️ Baixar o Mr. M (Windows, Linux e Mac)</a></b></p>
@@ -478,8 +478,26 @@ Posições de knob na escala 0–10 do painel. Comece do estado inicial
 
 ## MIDI e automação
 
+**MIDI Learn (v0.7.4):** clique com o **botão direito em qualquer
+controle do painel** → *MIDI Learn* → mexa um knob/fader do seu
+controlador: aquele CC passa a comandar o parâmetro. O botão
+**Settings** na barra superior mostra e edita todos os CCs
+atribuídos (digite o número, *Learn* ou *Clear* por parâmetro).
+CC64/CC120/CC121/CC123 são reservados (sustain/all sound off/reset/
+all notes off) e não podem ser aprendidos; o mapa fica salvo no
+projeto da DAW, não nos presets.
+
+**Settings (v0.7.4):** pitch bend range (0–24 semitons, padrão ±7),
+velocity on/off + quantidade + curva (Linear/Soft/Hard), master tune
+A4 (415,3–466,2 Hz, padrão 440), qualidade High 4×/Eco 2× (Eco usa
+metade do oversampling, para CPU fraca), detune do Unison ao vivo e
+output gain (−24 a +12 dB, trim final depois do reverb). São ajustes
+do músico: não entram nos presets nem mudam ao trocar de preset.
+Na barra há também o botão **Donate** (Pix/Revolut) para apoiar a
+Yaguareté Audio.
+
 **MIDI recebido:** notas (com velocidade — ver abaixo), pitch bend
-(±7 semitons), CC1/mod wheel (quantidade de modulação), **CC64 (pedal
+(range nos Settings, padrão ±7 semitons), CC1/mod wheel (quantidade de modulação), **CC64 (pedal
 de sustain)**, CC120 (all sound off), CC121 (reset controllers: zera
 bend/mod e solta o pedal) e CC123 (all notes off). As rodas da tela
 acompanham o controlador (estado único mouse+MIDI). No Mono vale a

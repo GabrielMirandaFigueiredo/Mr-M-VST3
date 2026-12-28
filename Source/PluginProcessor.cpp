@@ -12,12 +12,14 @@ std::unique_ptr<AudioParameterFloat> floatParam(const char* id, const char* name
         ParameterID{id, versionHint}, name,
         NormalisableRange<float>(min, max, 0.0f, skew), def);
 }
-std::unique_ptr<AudioParameterBool> boolParam(const char* id, const char* name, bool def) {
-    return std::make_unique<AudioParameterBool>(ParameterID{id, 1}, name, def);
+std::unique_ptr<AudioParameterBool> boolParam(const char* id, const char* name, bool def,
+                                              int versionHint = 1) {
+    return std::make_unique<AudioParameterBool>(ParameterID{id, versionHint}, name, def);
 }
 std::unique_ptr<AudioParameterChoice> choiceParam(const char* id, const char* name,
-                                                  StringArray choices, int def) {
-    return std::make_unique<AudioParameterChoice>(ParameterID{id, 1}, name, choices, def);
+                                                  StringArray choices, int def,
+                                                  int versionHint = 1) {
+    return std::make_unique<AudioParameterChoice>(ParameterID{id, versionHint}, name, choices, def);
 }
 }  // namespace
 
@@ -113,6 +115,18 @@ AudioProcessorValueTreeState::ParameterLayout MrMProcessor::createLayout() {
     // EXTERNAL INPUT VOLUME funciona de cara (feedback classico).
     layout.add(boolParam("extOn", "External Input On", true));
     layout.add(boolParam("power", "Power", true));
+
+    // Settings (v0.7.4), anexados no FIM do layout com versionHint 2
+    // p/ nao deslocar indices de automacao existentes. Defaults =
+    // comportamento da v0.7.3 (pitch +-7, A440, High 4x, ganho 0 dB,
+    // velocity como estava: amount 0). Nao entram nos presets.
+    layout.add(floatParam("pitchBendRange", "Pitch Bend Range (st)", 0.0f, 24.0f, 7.0f, 1.0f, 2));
+    layout.add(boolParam("velocityOn", "Velocity On", true, 2));
+    layout.add(choiceParam("velocityCurve", "Velocity Curve",
+                           {"Linear", "Soft", "Hard"}, 0, 2));
+    layout.add(floatParam("masterTune", "Master Tune A4 (Hz)", 415.3f, 466.2f, 440.0f, 1.0f, 2));
+    layout.add(choiceParam("quality", "Quality", {"High (4x)", "Eco (2x)"}, 0, 2));
+    layout.add(floatParam("outputGain", "Output Gain (dB)", -24.0f, 12.0f, 0.0f, 1.0f, 2));
     return layout;
 }
 
@@ -124,7 +138,12 @@ MrMProcessor::MrMProcessor()
       // para nao quebrar presets/estado salvos antes da renomeacao p/ Mr. M.
       apvts(*this, nullptr, "MiniMoogState", createLayout()),
       uiPitchBend(wheels.pitchBend),
-      uiModWheel(wheels.modWheel) {}
+      uiModWheel(wheels.modWheel) {
+    for (auto& cc : ccByParam) cc.store(-1);
+    for (auto* param : getParameters())
+        if (auto* ranged = dynamic_cast<RangedAudioParameter*>(param))
+            midiParamIds.push_back(ranged->paramID);
+}
 
 float MrMProcessor::getFloat(const char* id) const {
     return apvts.getRawParameterValue(id)->load();
@@ -184,11 +203,17 @@ mrm::Params MrMProcessor::readParams() {
     p.a440On = getBool("a440");
     p.mode = getChoice("mode");
     p.unisonDetuneCents = getFloat("unisonDetune");
+    p.velocityEnabled = getBool("velocityOn");
+    p.velocityCurve = getChoice("velocityCurve");
+    p.masterTuneCents = 1200.0 * std::log2(jmax(1.0f, getFloat("masterTune")) / 440.0);
+    p.ecoMode = getChoice("quality") == 1;
+    p.outputGainDb = getFloat("outputGain");
     return p;
 }
 
 void MrMProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     currentSampleRate = sampleRate;
+    engine.setParams(readParams());  // Eco do estado ja no prepare
     engine.prepare(sampleRate);
     monoBuffer.assign((size_t)jmax(1, samplesPerBlock), 0.0f);
     extBuffer.assign((size_t)jmax(1, samplesPerBlock), 0.0f);
@@ -213,7 +238,7 @@ void MrMProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midi) {
     // mesmo atomic). Aqui so lemos e aplicamos ao motor; como nao ha um
     // segundo estado "da interface", nada sobrescreve o controlador.
     auto applyWheels = [this] {
-        engine.setPitchBend(wheels.pitchBend.load() * 7.0);  // +-7 st, original
+        engine.setPitchBend(wheels.pitchBend.load() * getFloat("pitchBendRange"));
         engine.setModWheel(wheels.modWheel.load());
     };
     applyWheels();
@@ -256,7 +281,15 @@ void MrMProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midi) {
         } else if (msg.isController()) {
             const int cc = msg.getControllerNumber();
             const int value = msg.getControllerValue();
-            if (cc == 1) {           // mod wheel do controlador
+            int learnIdx = isReservedCc(cc) ? -1 : midiLearnIndex.exchange(-1);
+            if (learnIdx >= 0) {
+                for (int i = 0; i < kMaxMidiParams; ++i)
+                    if (ccByParam[i].load() == cc) ccByParam[i].store(-1);
+                if (learnIdx < kMaxMidiParams) ccByParam[learnIdx].store(cc);
+                midiMapDirty.store(true);
+            } else if (applyMidiCc(cc, value)) {
+                // CC aprendido manda (inclusive CC1 sobre a mod wheel)
+            } else if (cc == 1) {           // mod wheel do controlador
                 wheels.setModFromMidi(value);
                 applyWheels();
             } else if (cc == 64) {   // pedal de sustain
@@ -292,6 +325,7 @@ AudioProcessorEditor* MrMProcessor::createEditor() {
 }
 
 void MrMProcessor::getStateInformation(MemoryBlock& destData) {
+    flushMidiMapToState();
     if (auto xml = apvts.copyState().createXml())
         copyXmlToBinary(*xml, destData);
 }
@@ -313,8 +347,73 @@ void MrMProcessor::setStateInformation(const void* data, int sizeInBytes) {
                     xml->removeChildElement(child, true);
             }
             apvts.replaceState(ValueTree::fromXml(*xml));
+            // Mapa MIDI Learn salvo como "id=cc;id=cc" (v0.7.4+).
+            for (auto& c : ccByParam) c.store(-1);
+            auto mapText = apvts.state.getProperty("midiCcMap", "").toString();
+            for (auto& pair : StringArray::fromTokens(mapText, ";", "")) {
+                auto id = pair.upToFirstOccurrenceOf("=", false, false);
+                int cc = pair.fromFirstOccurrenceOf("=", false, false).getIntValue();
+                int idx = paramIndexForId(id);
+                if (idx >= 0 && idx < kMaxMidiParams && cc >= 0 && cc <= 127
+                    && !isReservedCc(cc))
+                    ccByParam[idx].store(cc);
+            }
         }
     }
+}
+
+
+// ---------------------------------------------------------- MIDI Learn
+int MrMProcessor::paramIndexForId(const String& id) const {
+    for (int i = 0; i < (int)midiParamIds.size(); ++i)
+        if (midiParamIds[(size_t)i] == id) return i;
+    return -1;
+}
+void MrMProcessor::beginMidiLearn(const String& paramId) {
+    midiLearnIndex.store(paramIndexForId(paramId));
+}
+void MrMProcessor::cancelMidiLearn() { midiLearnIndex.store(-1); }
+String MrMProcessor::midiLearnTargetId() const {
+    int idx = midiLearnIndex.load();
+    return (idx >= 0 && idx < (int)midiParamIds.size())
+               ? midiParamIds[(size_t)idx] : String();
+}
+int MrMProcessor::ccForParam(const String& paramId) const {
+    int idx = paramIndexForId(paramId);
+    return (idx >= 0 && idx < kMaxMidiParams) ? ccByParam[idx].load() : -1;
+}
+void MrMProcessor::setCcForParam(const String& paramId, int cc) {
+    int idx = paramIndexForId(paramId);
+    if (idx < 0 || idx >= kMaxMidiParams) return;
+    if (cc >= 0) {
+        if (cc > 127 || isReservedCc(cc)) return;
+        for (int i = 0; i < kMaxMidiParams; ++i)
+            if (ccByParam[i].load() == cc) ccByParam[i].store(-1);
+    }
+    ccByParam[idx].store(cc);
+    midiMapDirty.store(true);
+    flushMidiMapToState();
+}
+void MrMProcessor::flushMidiMapToState() {
+    if (!midiMapDirty.exchange(false)) return;
+    StringArray pairs;
+    for (int i = 0; i < (int)midiParamIds.size() && i < kMaxMidiParams; ++i) {
+        int cc = ccByParam[i].load();
+        if (cc >= 0) pairs.add(midiParamIds[(size_t)i] + "=" + String(cc));
+    }
+    apvts.state.setProperty("midiCcMap", pairs.joinIntoString(";"), nullptr);
+}
+bool MrMProcessor::applyMidiCc(int cc, int value) {
+    for (int i = 0; i < (int)midiParamIds.size() && i < kMaxMidiParams; ++i) {
+        if (ccByParam[i].load() != cc) continue;
+        if (auto* param = apvts.getParameter(midiParamIds[(size_t)i])) {
+            param->beginChangeGesture();
+            param->setValueNotifyingHost(jlimit(0.0f, 1.0f, value / 127.0f));
+            param->endChangeGesture();
+        }
+        return true;
+    }
+    return false;
 }
 
 AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new MrMProcessor(); }

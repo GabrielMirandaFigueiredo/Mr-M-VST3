@@ -382,6 +382,52 @@ void PanelLookAndFeel::drawButtonText(Graphics& g, TextButton& b, bool, bool) {
         return;
     }
     auto area = b.getLocalBounds().reduced(8, 2);
+    if (b.getComponentID() == "barDonate") {
+        // Xicarazinha de cafe desenhada em vetor (pedido do Gabriel,
+        // v0.7.4): porcelana creme, cafe escuro, vapor -- mesmo clima
+        // quente da barra, sem emoji nem asset externo.
+        const float alpha = b.isEnabled() ? 0.95f : 0.40f;
+        const float cx = 16.0f, cy = (float)b.getHeight() * 0.5f + 1.0f;
+        // vapor: duas ondinhas finas subindo da xicara
+        g.setColour(kCream.withAlpha(0.55f * alpha));
+        for (float dx : {-2.6f, 2.6f}) {
+            Path steam;
+            steam.startNewSubPath(cx + dx, cy - 6.2f);
+            steam.quadraticTo(cx + dx - 1.6f, cy - 8.4f, cx + dx, cy - 10.4f);
+            g.strokePath(steam, PathStrokeType(1.1f, PathStrokeType::curved,
+                                               PathStrokeType::rounded));
+        }
+        // alca (a direita do corpo)
+        g.setColour(kCream.withAlpha(alpha));
+        Path handle;
+        handle.addArc(cx + 4.6f, cy - 3.4f, 6.4f, 6.8f,
+                      -MathConstants<float>::halfPi * 0.82f,
+                      MathConstants<float>::halfPi * 0.82f, true);
+        g.strokePath(handle, PathStrokeType(1.7f, PathStrokeType::curved,
+                                            PathStrokeType::rounded));
+        // corpo: trapezio de cantos suaves, boca larga e pe estreito
+        Path cup;
+        cup.startNewSubPath(cx - 6.2f, cy - 4.6f);
+        cup.lineTo(cx + 6.2f, cy - 4.6f);
+        cup.quadraticTo(cx + 5.6f, cy + 2.6f, cx + 3.6f, cy + 5.2f);
+        cup.quadraticTo(cx, cy + 6.4f, cx - 3.6f, cy + 5.2f);
+        cup.quadraticTo(cx - 5.6f, cy + 2.6f, cx - 6.2f, cy - 4.6f);
+        cup.closeSubPath();
+        ColourGradient porcelain(Colour(0xfff3e7cf).withAlpha(alpha),
+                                 cx, cy - 4.6f,
+                                 Colour(0xffcbb691).withAlpha(alpha), cx, cy + 6.0f, false);
+        g.setGradientFill(porcelain);
+        g.fillPath(cup);
+        // cafe na boca da xicara
+        g.setColour(Colour(0xff4a2c17).withAlpha(alpha));
+        g.fillEllipse(cx - 5.4f, cy - 5.6f, 10.8f, 2.6f);
+        g.setColour(Colour(0xff8a5a33).withAlpha(0.65f * alpha));
+        g.fillEllipse(cx - 3.4f, cy - 5.15f, 4.6f, 1.1f);  // brilho do cafe
+        // pires
+        g.setColour(kCream.withAlpha(alpha));
+        g.fillEllipse(cx - 7.6f, cy + 6.0f, 15.2f, 2.4f);
+        area = area.withTrimmedLeft(17);
+    }
     g.setFont(getTextButtonFont(b, b.getHeight()));
     g.setColour(kCream.withAlpha(b.isEnabled() ? 0.88f : 0.32f));
     // Nome do preset alinhado a esquerda; demais botoes centrados.
@@ -571,6 +617,14 @@ bool PanelSlider::hitTest(int x, int y) {
     return std::abs(dy) <= 55.0f && std::abs(dx + 0.070f * dy) <= 11.0f;
 }
 
+void PanelSlider::mouseDown(const MouseEvent& e) {
+    if (e.mods.isPopupMenu() && onRightClick) { onRightClick(*this); return; }
+    Slider::mouseDown(e);
+}
+void PanelSwitch::mouseDown(const MouseEvent& e) {
+    if (e.mods.isPopupMenu() && onRightClick) { onRightClick(*this); return; }
+    ToggleButton::mouseDown(e);
+}
 bool PanelSwitch::hitTest(int x, int y) {
     // Corpo do rocker ciclo 3: ~44x18 (Vera) + moldura; area
     // clicavel 48x24 (24x48 no vertical), proporcional ao corpo.
@@ -846,6 +900,7 @@ MrMEditor::MrMEditor(MrMProcessor& p)
     // Switch de modo (Mono/Poly/Unison), unica adicao ao painel.
     const char* modeNames[3] = {"MONO", "POLY", "UNISON"};
     for (int i = 0; i < 3; ++i) {
+        modeButtons[i].setComponentID("mode");
         modeButtons[i].setButtonText(modeNames[i]);
         modeButtons[i].setClickingTogglesState(true);
         // Ciclo 4 (Gabriel): MODE nao e on/off -- botao com luz.
@@ -927,6 +982,12 @@ MrMEditor::MrMEditor(MrMProcessor& p)
               [this] { exportPreset(); });
     barButton(importPresetButton, "barImport", "Importar",
               [this] { importPreset(); });
+    barButton(settingsButton, "barSettings", "Settings",
+              [this] { showSettings(); });
+    settingsButton.setTooltip("MIDI Learn, pitch range, velocity, quality...");
+    barButton(donateButton, "barDonate", "Donate",
+              [this] { showDonateMenu(); });
+    donateButton.setTooltip("Support Yaguarete Audio (Pix / Revolut)");
     barButton(updateButton, "barUpdate", "Check for Updates",
               [this] { checkForUpdates(); });
     updateButton.setTooltip(String::fromUTF8(
@@ -989,6 +1050,7 @@ void MrMEditor::refreshSegmented() {
 }
 
 void MrMEditor::timerCallback() {
+    processor.flushMidiMapToState();  // learn concluido na thread de audio
     // Rodas: o estado unico (interface+MIDI) aparece na tela. Enquanto
     // o usuario arrasta uma roda, nao briga com o arrasto dela; a outra
     // continua acompanhando o controlador.
@@ -1038,6 +1100,9 @@ MrMEditor::Knob& MrMEditor::addKnob(const char* id, const String& label) {
     k->title.setFont(titleFont);
     k->title.setColour(Label::textColourId, kCream.withAlpha(0.98f));
     k->title.setInterceptsMouseClicks(false, false);
+    k->slider.onRightClick = [this, id = String(id)](Component& c) {
+        showMidiLearnMenu(id, c);
+    };
     panel.addAndMakeVisible(k->slider);
     panel.addAndMakeVisible(k->title);
     k->attachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(
@@ -1063,6 +1128,9 @@ MrMEditor::Switch& MrMEditor::addSwitch(const char* id, const String& label, Col
     s->title.setFont(titleFont);
     s->title.setColour(Label::textColourId, kCream.withAlpha(0.97f));
     s->title.setInterceptsMouseClicks(false, false);
+    s->button->onRightClick = [this, id = String(id)](Component& c) {
+        showMidiLearnMenu(id, c);
+    };
     panel.addAndMakeVisible(*s->button);
     panel.addAndMakeVisible(s->title);
     s->attachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(
@@ -1300,6 +1368,8 @@ void MrMEditor::layoutBar() {
     deletePresetButton.setBounds(534, y, 86, h);
     exportPresetButton.setBounds(624, y, 92, h);
     importPresetButton.setBounds(720, y, 92, h);
+    settingsButton.setBounds(874, y, 92, h);
+    donateButton.setBounds(970, y, 92, h);
     updateButton.setBounds(kLogicalWidth - 12 - 190, y, 190, h);
 }
 
@@ -1339,7 +1409,7 @@ void MrMEditor::paintScene(Graphics& g) {
     auto f = font(11.0f);
     f.setExtraKerningFactor(0.08f);
     g.setFont(f);
-    g.drawText("PRESETS", 830, 11, 120, 14, Justification::centred);
+    g.drawText("PRESETS", 816, 11, 54, 14, Justification::centred);
 
     // --- Cena 3D: fundo renderizado (Otto/Luzia) como base ---
     // Imagem 2560x1648 = 2x da cena logica 1280x824 abaixo da barra:
@@ -1869,6 +1939,309 @@ void MrMEditor::restorePresetIdentity() {
     currentPresetIsUser = false;
     presetBaseline = mrm::presets::currentNormalised(processor.apvts);
     currentPresetModified = savedModified;
+}
+
+// ------------------------------------------------- Settings / MIDI Learn
+namespace {
+// Painel de configuracoes (v0.7.4): overlay sobre o canvas logico.
+// Topo: controles globais (pitch range, velocity, master tune,
+// qualidade, unison detune, output gain). Embaixo: todos os
+// parametros com CC editavel + Learn/Clear. Textos em ingles (fonte
+// do painel sem acentos na maquina do Gabriel).
+class SettingsPanel : public Component, private Timer {
+public:
+    SettingsPanel(MrMProcessor& proc, std::function<void()> onClose)
+        : processor(proc), closeFn(std::move(onClose)) {
+        setComponentID("settingsPanel");
+        title.setText("Settings", dontSendNotification);
+        title.setFont(font(20.0f, true));
+        title.setColour(Label::textColourId, kCream);
+        addAndMakeVisible(title);
+        closeButton.setButtonText("Close");
+        closeButton.setComponentID("settingsClose");
+        closeButton.onClick = [this] { if (closeFn) closeFn(); };
+        addAndMakeVisible(closeButton);
+
+        auto addSlider = [this](const char* id, const String& label,
+                                double lo, double hi, double step,
+                                const String& suffix) {
+            auto row = std::make_unique<ControlRow>();
+            row->label.setText(label, dontSendNotification);
+            row->label.setFont(font(12.5f));
+            row->label.setColour(Label::textColourId, kCream);
+            row->slider.setSliderStyle(Slider::LinearHorizontal);
+            row->slider.setRange(lo, hi, step);
+            row->slider.setTextBoxStyle(Slider::TextBoxRight, false, 74, 20);
+            row->slider.setTextValueSuffix(suffix);
+            row->slider.setNumDecimalPlacesToDisplay(step >= 1 ? 0 : step >= 0.1 ? 1 : 2);
+            row->slider.setLookAndFeel(&plainLookAndFeel);
+            row->slider.setComponentID(String("set_") + id);
+            row->attachment = std::make_unique<
+                AudioProcessorValueTreeState::SliderAttachment>(
+                processor.apvts, id, row->slider);
+            int decimals = step >= 1 ? 0 : step >= 0.1 ? 1 : 2;
+            row->slider.setNumDecimalPlacesToDisplay(decimals);
+            row->slider.textFromValueFunction =
+                [decimals](double v) { return String(v, decimals); };
+            row->slider.updateText();
+            addAndMakeVisible(row->label);
+            addAndMakeVisible(row->slider);
+            controls.push_back(std::move(row));
+        };
+        addSlider("pitchBendRange", "Pitch Bend Range", 0, 24, 1, " st");
+        addSlider("velocity", "Velocity Amount", 0, 1, 0.01, "");
+        addSlider("masterTune", "Master Tune (A4)", 415.3, 466.2, 0.1, " Hz");
+        addSlider("unisonDetune", "Unison Detune", 0, 50, 0.5, " cents");
+        addSlider("outputGain", "Output Gain", -24, 12, 0.5, " dB");
+
+        velocityOnButton.setButtonText("Velocity On");
+        velocityOnButton.setComponentID("set_velocityOn");
+        velocityOnAttachment = std::make_unique<
+            AudioProcessorValueTreeState::ButtonAttachment>(
+            processor.apvts, "velocityOn", velocityOnButton);
+        addAndMakeVisible(velocityOnButton);
+
+        auto addCombo = [this](const char* id, const String& label,
+                               const StringArray& items) {
+            auto row = std::make_unique<ComboRow>();
+            row->label.setText(label, dontSendNotification);
+            row->label.setFont(font(12.5f));
+            row->label.setColour(Label::textColourId, kCream);
+            row->combo.addItemList(items, 1);
+            row->combo.setComponentID(String("set_") + id);
+            row->attachment = std::make_unique<
+                AudioProcessorValueTreeState::ComboBoxAttachment>(
+                processor.apvts, id, row->combo);
+            addAndMakeVisible(row->label);
+            addAndMakeVisible(row->combo);
+            combos.push_back(std::move(row));
+        };
+        addCombo("velocityCurve", "Velocity Curve", {"Linear", "Soft", "Hard"});
+        addCombo("quality", "Quality", {"High (4x)", "Eco (2x)"});
+
+        ccTitle.setText("MIDI CC Assignments  (right-click any control on the panel to learn)",
+                        dontSendNotification);
+        ccTitle.setFont(font(13.0f, true));
+        ccTitle.setColour(Label::textColourId, kCream);
+        addAndMakeVisible(ccTitle);
+        clearAllButton.setButtonText("Clear All");
+        clearAllButton.onClick = [this] {
+            for (auto& r : rows) processor.setCcForParam(r->id, -1);
+            processor.cancelMidiLearn();
+            refreshRows();
+        };
+        addAndMakeVisible(clearAllButton);
+
+        for (auto* param : processor.getParameters()) {
+            auto* ranged = dynamic_cast<RangedAudioParameter*>(param);
+            if (ranged == nullptr) continue;
+            auto row = std::make_unique<CcRow>();
+            row->id = ranged->paramID;
+            row->name.setText(ranged->getName(64), dontSendNotification);
+            row->name.setFont(font(12.0f));
+            row->name.setColour(Label::textColourId, kCream);
+            row->cc.setInputRestrictions(3, "0123456789");
+            row->cc.setTextToShowWhenEmpty("--", kCream.withAlpha(0.4f));
+            row->cc.setJustification(Justification::centred);
+            row->cc.setComponentID("cc_" + row->id);
+            row->cc.onReturnKey = [this, r = row.get()] { commitCc(*r); };
+            row->cc.onFocusLost = [this, r = row.get()] { commitCc(*r); };
+            row->learn.setButtonText("Learn");
+            row->learn.setComponentID("learn_" + row->id);
+            row->learn.onClick = [this, id = row->id] {
+                if (processor.midiLearnTargetId() == id)
+                    processor.cancelMidiLearn();
+                else
+                    processor.beginMidiLearn(id);
+                refreshRows();
+            };
+            row->clear.setButtonText("Clear");
+            row->clear.onClick = [this, id = row->id] {
+                processor.setCcForParam(id, -1);
+                refreshRows();
+            };
+            ccContent.addAndMakeVisible(row->name);
+            ccContent.addAndMakeVisible(row->cc);
+            ccContent.addAndMakeVisible(row->learn);
+            ccContent.addAndMakeVisible(row->clear);
+            rows.push_back(std::move(row));
+        }
+        viewport.setViewedComponent(&ccContent, false);
+        viewport.setScrollBarsShown(true, false);
+        addAndMakeVisible(viewport);
+        refreshRows();
+        startTimerHz(8);
+    }
+
+    void paint(Graphics& g) override {
+        g.fillAll(Colours::black.withAlpha(0.55f));
+        auto box = boxBounds().toFloat();
+        g.setColour(Colour(0xff24201c));
+        g.fillRoundedRectangle(box, 10.0f);
+        g.setColour(Colour(0xffe8c288).withAlpha(0.35f));
+        g.drawRoundedRectangle(box.reduced(0.5f), 10.0f, 1.0f);
+    }
+    void resized() override {
+        auto box = boxBounds().reduced(22, 16);
+        title.setBounds(box.removeFromTop(28).withWidth(300));
+        closeButton.setBounds(boxBounds().getRight() - 110,
+                              boxBounds().getY() + 16, 88, 26);
+        box.removeFromTop(6);
+        // Controles globais em duas colunas.
+        auto controlsArea = box.removeFromTop(150);
+        int colW = controlsArea.getWidth() / 2 - 10;
+        int idx = 0;
+        auto place = [&](Component& label, Component& ctrl) {
+            int col = idx % 2, rowI = idx / 2;
+            int x = controlsArea.getX() + col * (colW + 20);
+            int y = controlsArea.getY() + rowI * 36;
+            label.setBounds(x, y, 150, 24);
+            ctrl.setBounds(x + 154, y, colW - 154, 24);
+            ++idx;
+        };
+        for (auto& c : controls) place(c->label, c->slider);
+        for (auto& c : combos) place(c->label, c->combo);
+        velocityOnButton.setBounds(controlsArea.getX() + (colW + 20),
+                                   controlsArea.getY() + 3 * 36, 160, 24);
+        box.removeFromTop(8);
+        auto ccHead = box.removeFromTop(26);
+        ccTitle.setBounds(ccHead.withWidth(ccHead.getWidth() - 110));
+        clearAllButton.setBounds(ccHead.getRight() - 100, ccHead.getY(), 100, 24);
+        viewport.setBounds(box);
+        int rowH = 30;
+        ccContent.setSize(box.getWidth() - 14, rowH * (int)rows.size());
+        for (int i = 0; i < (int)rows.size(); ++i) {
+            auto& r = *rows[(size_t)i];
+            int y = i * rowH;
+            r.name.setBounds(4, y + 3, 330, 24);
+            r.cc.setBounds(342, y + 3, 56, 24);
+            r.learn.setBounds(406, y + 3, 110, 24);
+            r.clear.setBounds(524, y + 3, 76, 24);
+        }
+    }
+    void mouseDown(const MouseEvent& e) override {
+        if (!boxBounds().contains(e.getPosition()) && closeFn) closeFn();
+    }
+
+private:
+    Rectangle<int> boxBounds() const {
+        return getLocalBounds().withSizeKeepingCentre(860, 700);
+    }
+    struct ControlRow {
+        Label label; Slider slider;
+        std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> attachment;
+    };
+    struct ComboRow {
+        Label label; ComboBox combo;
+        std::unique_ptr<AudioProcessorValueTreeState::ComboBoxAttachment> attachment;
+    };
+    struct CcRow {
+        String id; Label name; TextEditor cc;
+        TextButton learn, clear;
+    };
+    void commitCc(CcRow& r) {
+        auto text = r.cc.getText().trim();
+        if (text.isEmpty()) processor.setCcForParam(r.id, -1);
+        else {
+            int cc = text.getIntValue();
+            if (cc >= 0 && cc <= 127 && !MrMProcessor::isReservedCc(cc))
+                processor.setCcForParam(r.id, cc);
+        }
+        refreshRows();
+    }
+    void refreshRows() {
+        auto target = processor.midiLearnTargetId();
+        for (auto& r : rows) {
+            int cc = processor.ccForParam(r->id);
+            if (!r->cc.hasKeyboardFocus(true))
+                r->cc.setText(cc >= 0 ? String(cc) : String(),
+                              dontSendNotification);
+            r->learn.setButtonText(target == r->id ? "Move a control..."
+                                                   : "Learn");
+        }
+    }
+    void timerCallback() override {
+        processor.flushMidiMapToState();
+        refreshRows();
+    }
+
+    MrMProcessor& processor;
+    LookAndFeel_V4 plainLookAndFeel;  // sliders fora do desenho das rodas
+    std::function<void()> closeFn;
+    Label title, ccTitle;
+    TextButton closeButton, clearAllButton, velocityOnButton;
+    std::unique_ptr<AudioProcessorValueTreeState::ButtonAttachment>
+        velocityOnAttachment;
+    std::vector<std::unique_ptr<ControlRow>> controls;
+    std::vector<std::unique_ptr<ComboRow>> combos;
+    Viewport viewport;
+    Component ccContent;
+    std::vector<std::unique_ptr<CcRow>> rows;
+};
+}  // namespace
+
+void MrMEditor::showSettings() {
+    if (settingsPanel != nullptr) return;
+    settingsPanel = std::make_unique<SettingsPanel>(
+        processor, [this] { hideSettings(); });
+    settingsPanel->setBounds(0, 0, kLogicalWidth, kLogicalHeight);
+    canvas.addAndMakeVisible(*settingsPanel);
+    settingsPanel->toFront(false);
+}
+void MrMEditor::hideSettings() {
+    processor.cancelMidiLearn();
+    if (settingsPanel != nullptr) {
+        canvas.removeChildComponent(settingsPanel.get());
+        settingsPanel.reset();
+    }
+}
+void MrMEditor::showMidiLearnMenu(const String& paramId, Component& target) {
+    auto* param = processor.apvts.getParameter(paramId);
+    if (param == nullptr) return;
+    int cc = processor.ccForParam(paramId);
+    PopupMenu menu;
+    menu.addSectionHeader(param->getName(64));
+    menu.addItem(1, "MIDI Learn (move a control on your controller)");
+    if (cc >= 0)
+        menu.addItem(2, "Clear MIDI CC " + String(cc));
+    menu.addItem(3, "Open Settings...");
+    SafePointer<MrMEditor> safe(this);
+    menu.showMenuAsync(
+        PopupMenu::Options().withTargetComponent(&target),
+        [safe, paramId](int result) {
+            if (safe == nullptr) return;
+            if (result == 1) safe->processor.beginMidiLearn(paramId);
+            else if (result == 2) safe->processor.setCcForParam(paramId, -1);
+            else if (result == 3) safe->showSettings();
+        });
+}
+void MrMEditor::showDonateMenu() {
+    PopupMenu menu;
+    menu.addSectionHeader("Support Yaguarete Audio");
+    menu.addItem(1, "Pix (copy code)");
+    menu.addItem(2, "Revolut (USD / other currencies)");
+    menu.addItem(3, "Support page");
+    SafePointer<MrMEditor> safe(this);
+    menu.showMenuAsync(
+        PopupMenu::Options().withTargetComponent(&donateButton),
+        [safe](int result) {
+            if (safe == nullptr) return;
+            if (result == 1) {
+                SystemClipboard::copyTextToClipboard(
+                    "00020126580014BR.GOV.BCB.PIX0136cb772a46-046a-4ef5-b193-"
+                    "8740e7a0aba25204000053039865802BR5925Gabriel Miranda "
+                    "Figueired6009SAO PAULO621405102S5ACghTRP63045F11");
+                safe->showInfoDialog(
+                    "Pix",
+                    "Pix code copied. Paste it in your bank app to support "
+                    "Yaguarete Audio. Thank you!");
+            } else if (result == 2) {
+                URL("https://revolut.me/gabrielmfigueiredo").launchInDefaultBrowser();
+            } else if (result == 3) {
+                URL("https://gabrielmirandafigueiredo.github.io/Mr-M-VST3/")
+                    .launchInDefaultBrowser();
+            }
+        });
 }
 
 void MrMEditor::showInfoDialog(const String& title, const String& message) {

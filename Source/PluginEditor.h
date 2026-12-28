@@ -35,6 +35,8 @@ public:
 class PanelSlider : public juce::Slider {
 public:
     bool hitTest(int x, int y) override;
+    void mouseDown(const juce::MouseEvent&) override;
+    std::function<void(juce::Component&)> onRightClick;  // MIDI Learn
     bool disc = false;  // knob rotativo (disco); false = roda (fenda)
 };
 
@@ -65,6 +67,8 @@ class PanelSwitch : public juce::ToggleButton {
 public:
     explicit PanelSwitch(juce::Colour c) : colour(c) {}
     void paintButton(juce::Graphics&, bool, bool) override;
+    void mouseDown(const juce::MouseEvent&) override;
+    std::function<void(juce::Component&)> onRightClick;  // MIDI Learn
     // Clique so no corpo (~48x24 / 24x48), nao no quadro 90x42 do
     // sprite (ciclo 2 do 3D, defeito do Tito).
     bool hitTest(int x, int y) override;
@@ -104,6 +108,7 @@ public:
     ~MrMEditor() override;
     void paint(juce::Graphics&) override;
     void resized() override;
+    void openSettings() { showSettings(); }  // snapshot/teste
 
     // Geometria logica e faixa de escala da janela. v0.7.2 candidata
     // (local, aguardando aprovacao): barra 36 + cena 824 com o gabinete
@@ -168,6 +173,12 @@ private:
     void refreshModifiedState();      // compara com a linha de base
     void restorePresetIdentity();     // nome salvo no estado da DAW
 
+    // --- Settings / MIDI Learn / doacao (v0.7.4) ---
+    void showSettings();
+    void hideSettings();
+    void showDonateMenu();
+    void showMidiLearnMenu(const juce::String& paramId, juce::Component& target);
+
     // --- check for updates (so no clique; sem background) ---
     void checkForUpdates();
     void showUpdateDialog(const mrm::update::Release& release);
@@ -200,7 +211,9 @@ private:
     juce::TextButton prevPresetButton, nextPresetButton, presetNameButton;
     juce::TextButton savePresetButton, deletePresetButton;
     juce::TextButton exportPresetButton, importPresetButton;
+    juce::TextButton settingsButton, donateButton;
     juce::TextButton updateButton;
+    std::unique_ptr<juce::Component> settingsPanel;
 
     std::vector<mrm::presets::Preset> factoryPresetList;
     std::vector<mrm::presets::Preset> userPresetList;
