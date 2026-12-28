@@ -204,6 +204,17 @@
   footer .links a{color:var(--ink-dim); margin:0 10px; text-decoration:none;
     font-family:var(--font-display); text-transform:uppercase; letter-spacing:.2em; font-size:12.5px; font-weight:700}
   footer .links a:hover{color:var(--orange-hi)}
+
+  /* ---------- seletor de idioma ---------- */
+  .langbar{position:absolute; top:14px; right:38px; z-index:4; display:flex; gap:6px}
+  .langbar button{font-size:20px; line-height:1; padding:5px 7px; border-radius:8px; cursor:pointer;
+    border:1px solid var(--line); background:rgba(20,17,13,.72); filter:grayscale(.65); opacity:.75;
+    transition:filter .15s ease, opacity .15s ease, transform .06s ease}
+  .langbar button:hover{filter:none; opacity:1}
+  .langbar button[aria-pressed="true"]{filter:none; opacity:1; border-color:var(--orange);
+    box-shadow:0 0 0 1px var(--orange), 0 4px 12px rgba(224,123,42,.35)}
+  .langbar button:active{transform:translateY(1px)}
+  @media (max-width:640px){ .langbar{right:34px; top:10px} .langbar button{font-size:17px; padding:4px 5px} }
   @media (prefers-reduced-motion:reduce){ html{scroll-behavior:auto} .btn,.tab{transition:none} }
 </style>
 </head>
@@ -211,6 +222,11 @@
 <div class="cabinet">
  <div class="faceplate">
   <span class="screw tl" aria-hidden="true"></span><span class="screw tr" aria-hidden="true"></span>
+  <nav class="langbar" aria-label="Idioma / Language / Idioma">
+    <button type="button" data-lang="pt" aria-pressed="true" title="Português" aria-label="Português">🇧🇷</button>
+    <button type="button" data-lang="en" aria-pressed="false" title="English" aria-label="English">🇺🇸</button>
+    <button type="button" data-lang="es" aria-pressed="false" title="Español" aria-label="Español">🇪🇸</button>
+  </nav>
   <span class="screw bl" aria-hidden="true"></span><span class="screw br" aria-hidden="true"></span>
 
   <header class="hero">
@@ -427,7 +443,7 @@
     <p><img src="images/pix-qr.svg" alt="QR code Pix para apoiar a Yaguareté Audio" width="200" height="200" style="background:#fff;padding:8px;border-radius:12px"></p>
     <p>Do Brasil? Apoie via <strong>Pix</strong>: escaneie o QR code ou copie o código:</p>
     <p><input id="pix-code" readonly value="00020126580014BR.GOV.BCB.PIX0136cb772a46-046a-4ef5-b193-8740e7a0aba25204000053039865802BR5925Gabriel Miranda Figueired6009SAO PAULO621405102S5ACghTRP63045F11" style="width:min(520px,90%);padding:10px;border-radius:8px;border:1px solid #4a3826;background:#151312;color:#f5ead9;font-size:12px">
-    <button onclick="navigator.clipboard.writeText(document.getElementById('pix-code').value);this.textContent='Copiado!'" style="padding:10px 18px;border-radius:999px;border:0;background:#e07b2a;color:#151312;font-weight:700;cursor:pointer">Copiar Pix</button></p>
+    <button id="pix-copy" onclick="navigator.clipboard.writeText(document.getElementById('pix-code').value);this.textContent='Copiado!'" style="padding:10px 18px;border-radius:999px;border:0;background:#e07b2a;color:#151312;font-weight:700;cursor:pointer">Copiar Pix</button></p>
 
     <p>Mr. M, da Yaguareté Audio, é um projeto independente, feito do zero e
       inspirado nos sintetizadores clássicos dos anos 70. Sem afiliação com
@@ -489,6 +505,237 @@
       if (v) v.textContent = rel.tag_name;
     })
     .catch(function(){ /* mantém os links fixos da v0.7.0 */ });
+})();
+</script>
+<script>
+(function(){
+  "use strict";
+  var T = {
+  pt:{htmlLang:"pt-BR",
+    title:"Mr. M — sintetizador virtual gratuito (Windows, Mac e Linux)",
+    metaDesc:"Baixe e instale o Mr. M, sintetizador virtual inspirado nos clássicos analógicos de 3 osciladores dos anos 70. VST3 + standalone, Mono/Poly/Unison. Grátis, sem conta.",
+    logoAlt:"Logo da Yaguareté Audio: rosto abstrato de onça pintada",
+    panelAlt:"Painel do Mr. M: gabinete de madeira, knobs e switches como nos sintetizadores clássicos dos anos 70, teclado de 44 teclas e rodas de pitch e modulação.",
+    sub:"Sintetizador Virtual",
+    lead:'O som dos <strong>clássicos analógicos de 3 osciladores dos anos 70</strong>, refeito do zero para o seu computador — com modos <strong>Mono, Poly e Unison</strong> e <strong>reverb de mola</strong> no Output.',
+    meta:'Grátis · Sem conta · Windows, Mac e Linux · Versão atual: <span class="version" id="version">%V%</span>',
+    caption:"Gabinete de madeira sob luz quente de estúdio, painel preto, switches gangorra e as adições ao painel clássico: o switch Mono/Poly/Unison e o knob REVERB de mola.",
+    lblDownload:"Download", lblInstall:"Instalação", lblSound:"Primeiro Som", lblFaq:"Perguntas Frequentes",
+    badge:"Seu sistema",
+    what:["Instalador completo, com desinstalador","Intel e Apple Silicon · VST3 + AU","Debian / Ubuntu"],
+    btn:["Baixar para Windows","Baixar para Mac","Baixar para Linux"],
+    alt:['Prefere sem instalar? <a data-asset="Mr-M-Windows.zip" href="%H0%">versão portátil (.zip)</a>',
+         'Alternativa: <a data-asset="Mr-M-macOS.dmg" href="%H1%">imagem de disco (.dmg)</a>',
+         'Outra distribuição? <a data-asset="Mr-M-Linux.tar.gz" href="%H2%">pacote portátil (.tar.gz)</a>'],
+    dlNote:"Um clique e o download começa — sem cadastro, sem login. O botão do seu sistema já vem destacado.",
+    tablist:"Sistema operacional",
+    steps:{
+     windows:[["Baixe o instalador",'Clique em <strong>Baixar para Windows</strong> acima e aguarde o arquivo <code>Mr-M-Windows-Installer.exe</code> baixar.'],
+       ["Execute e avance",'Dê dois cliques no arquivo e siga o assistente até o fim. Ele instala o plugin VST3 na pasta padrão do Windows e o programa standalone, com desinstalador.<div class="warn"><strong>Apareceu uma tela azul do SmartScreen?</strong> É normal em programas independentes novos. Clique em <strong>“Mais informações”</strong> e depois em <strong>“Executar assim mesmo”</strong> para continuar.</div>'],
+       ["Abra no seu programa de música",'No REAPER (ou outra DAW), reescaneie os plugins VST3 e insira o <strong>“Mr. M”</strong> numa track — o passo a passo está logo abaixo. Sem DAW? Abra o <strong>Mr. M</strong> pelo menu Iniciar: ele também funciona como programa independente.']],
+     macos:[["Baixe o instalador",'Clique em <strong>Baixar para Mac</strong> acima e aguarde o arquivo <code>Mr-M-macOS.pkg</code> baixar. Funciona em Macs Intel e Apple Silicon.'],
+       ["Instale",'Dê dois cliques no arquivo e siga o instalador. Ele coloca o VST3 e o AU nas pastas de plugins do Mac e o programa standalone em Aplicativos.<div class="warn"><strong>O Mac bloqueou a abertura?</strong> O Mr. M ainda não tem assinatura/notarização da Apple, então o Gatekeeper estranha na primeira vez. Clique com o <strong>botão direito</strong> no arquivo e escolha <strong>“Abrir”</strong>, ou libere em <strong>Ajustes do Sistema → Privacidade e Segurança</strong>. Só precisa fazer isso uma vez.</div>'],
+       ["Abra no seu programa de música",'Reabra sua DAW e insira o <strong>“Mr. M”</strong> (VST3 ou AU) numa track. Sem DAW? Abra o <strong>Mr. M</strong> em Aplicativos: ele também funciona como programa independente.']],
+     linux:[["Baixe o pacote",'No Debian/Ubuntu, clique em <strong>Baixar para Linux</strong> e aguarde o <code>Mr-M-Linux.deb</code>. Em outra distribuição, baixe o <code>Mr-M-Linux.tar.gz</code> portátil.'],
+       ["Instale",'Com o .deb: dê dois cliques e instale pela loja de aplicativos, ou rode <code>sudo apt install ./Mr-M-Linux.deb</code> no terminal. Com o tar.gz: extraia e rode o <code>install.sh</code> — ele copia o plugin para <code>~/.vst3</code>, sem precisar de senha de administrador.'],
+       ["Abra no seu programa de música",'Reescaneie os plugins VST3 na sua DAW e insira o <strong>“Mr. M”</strong> numa track. Sem DAW? Rode o comando <code>mr-m</code>: ele também funciona como programa independente.']]},
+    cardTitles:["No REAPER","Outros programas"],
+    card1:['Instale o Mr. M (passos acima).',
+      'No REAPER: <code>Options → Preferences → Plug-ins → VST</code> e clique em <strong>Re-scan</strong>.',
+      'Crie uma track, clique em <strong>FX</strong>, procure por <strong>“Mr. M”</strong> e insira.',
+      'Toque pelo teclado MIDI ou clique nas teclas do painel. O switch <strong>MODE</strong> alterna Mono, Poly e Unison; o knob <strong>REVERB</strong> (Output) abre o tanque de molas — em 0, som seco original.'],
+    card2:['Funciona em qualquer DAW com suporte a <strong>VST3</strong> — e, no Mac, também como <strong>AU</strong> (Logic, GarageBand). Se a DAW já estava aberta durante a instalação, feche e reabra para ela enxergar o plugin novo.',
+      'Sem DAW nenhuma, o <strong>standalone</strong> abre como programa comum e já toca pelo teclado do computador ou MIDI.'],
+    faq:[["É grátis mesmo? Preciso de conta?","É grátis e não precisa de conta nenhuma — nem no GitHub. Os botões desta página baixam direto, sem login."],
+      ["O Windows / antivírus reclamou do instalador. É vírus?",'O aviso do SmartScreen aparece porque o instalador é novo e ainda não tem assinatura digital comercial — não porque haja algo errado com ele. O código-fonte é aberto e os instaladores são gerados publicamente pelo GitHub Actions; qualquer pessoa pode conferir. Para instalar: <strong>“Mais informações” → “Executar assim mesmo”</strong>.'],
+      ["Por que o Mac bloqueia a primeira abertura?",'Porque o pacote ainda não é assinado/notarizado pela Apple (isso exige conta paga de desenvolvedor). Clique com o botão direito no arquivo → <strong>“Abrir”</strong>, ou libere em Privacidade e Segurança. É só na primeira vez.'],
+      ["Onde o Mr. M fica instalado?",'No Windows, o VST3 vai para <code>C:\\Program Files\\Common Files\\VST3</code> e o standalone para <code>Program Files\\Mr. M</code>. No Mac, VST3/AU nas pastas de plugins de <code>/Library/Audio/Plug-Ins</code> e o app em Aplicativos. No Linux (.deb), VST3 em <code>/usr/lib/vst3</code> e o comando <code>mr-m</code> no sistema.'],
+      ["Como desinstalo?",'No Windows, pelo desinstalador em “Adicionar ou remover programas”. No Mac, apague o app de Aplicativos e os arquivos <code>Mr. M.vst3</code>/<code>Mr. M.component</code> das pastas de plugins. No Linux, <code>sudo apt remove mr-m</code> (ou apague <code>~/.vst3/Mr. M.vst3</code> se usou o portátil).'],
+      ["Instalei, mas o plugin não aparece na DAW.",'Quase sempre é só reescanear: no REAPER, <code>Options → Preferences → Plug-ins → VST → Re-scan</code>. Se a DAW estava aberta durante a instalação, feche e reabra. Confira também se baixou a versão do seu sistema.']],
+    footLinks:["Manual completo","Código-fonte","Versões","Sugerir melhoria"],
+    support:"Se o Mr. M te ajudou a fazer música, uma contribuição ajuda a manter os plugins da Yaguareté Audio gratuitos e em desenvolvimento.",
+    revolutText:"Fora do Brasil? Apoie via <strong>Revolut</strong> (dólar e outras moedas — valor e moeda você escolhe na tela da Revolut):",
+    revolutBtn:"Doar via Revolut", revolutAlt:"QR code Revolut para apoiar a Yaguareté Audio",
+    pixAlt:"QR code Pix para apoiar a Yaguareté Audio",
+    pixText:"Do Brasil? Apoie via <strong>Pix</strong>: escaneie o QR code ou copie o código:",
+    pixCopy:"Copiar Pix", pixCopied:"Copiado!",
+    about:"Mr. M, da Yaguareté Audio, é um projeto independente, feito do zero e inspirado nos sintetizadores clássicos dos anos 70. Sem afiliação com nenhum outro fabricante."},
+  en:{htmlLang:"en",
+    title:"Mr. M — free virtual synthesizer (Windows, Mac and Linux)",
+    metaDesc:"Download and install Mr. M, a virtual synthesizer inspired by the classic 3-oscillator analog synths of the 70s. VST3 + standalone, Mono/Poly/Unison. Free, no account.",
+    logoAlt:"Yaguareté Audio logo: abstract jaguar face",
+    panelAlt:"Mr. M panel: wooden cabinet, knobs and switches like the classic 70s synthesizers, 44-key keyboard and pitch and modulation wheels.",
+    sub:"Virtual Synthesizer",
+    lead:'The sound of the <strong>classic 3-oscillator analog synths of the 70s</strong>, rebuilt from scratch for your computer — with <strong>Mono, Poly and Unison</strong> modes and a <strong>spring reverb</strong> in the Output section.',
+    meta:'Free · No account · Windows, Mac and Linux · Current version: <span class="version" id="version">%V%</span>',
+    caption:"Wooden cabinet under warm studio light, black panel, rocker switches and the additions to the classic panel: the Mono/Poly/Unison switch and the spring REVERB knob.",
+    lblDownload:"Download", lblInstall:"Installation", lblSound:"First Sound", lblFaq:"Frequently Asked Questions",
+    badge:"Your system",
+    what:["Full installer, with uninstaller","Intel and Apple Silicon · VST3 + AU","Debian / Ubuntu"],
+    btn:["Download for Windows","Download for Mac","Download for Linux"],
+    alt:['Prefer not to install? <a data-asset="Mr-M-Windows.zip" href="%H0%">portable version (.zip)</a>',
+         'Alternative: <a data-asset="Mr-M-macOS.dmg" href="%H1%">disk image (.dmg)</a>',
+         'Another distribution? <a data-asset="Mr-M-Linux.tar.gz" href="%H2%">portable package (.tar.gz)</a>'],
+    dlNote:"One click and the download starts — no sign-up, no login. Your system's button is already highlighted.",
+    tablist:"Operating system",
+    steps:{
+     windows:[["Download the installer",'Click <strong>Download for Windows</strong> above and wait for the <code>Mr-M-Windows-Installer.exe</code> file to download.'],
+       ["Run it and continue",'Double-click the file and follow the wizard to the end. It installs the VST3 plugin in the standard Windows folder and the standalone program, with an uninstaller.<div class="warn"><strong>Did a blue SmartScreen appear?</strong> That is normal for new independent programs. Click <strong>“More info”</strong> and then <strong>“Run anyway”</strong> to continue.</div>'],
+       ["Open it in your music program",'In REAPER (or another DAW), rescan the VST3 plugins and insert <strong>“Mr. M”</strong> on a track — the step-by-step is just below. No DAW? Open <strong>Mr. M</strong> from the Start menu: it also works as a standalone program.']],
+     macos:[["Download the installer",'Click <strong>Download for Mac</strong> above and wait for the <code>Mr-M-macOS.pkg</code> file to download. Works on Intel and Apple Silicon Macs.'],
+       ["Install",'Double-click the file and follow the installer. It places the VST3 and AU in the Mac plugin folders and the standalone program in Applications.<div class="warn"><strong>Did the Mac block it from opening?</strong> Mr. M is not yet signed/notarized by Apple, so Gatekeeper is suspicious the first time. <strong>Right-click</strong> the file and choose <strong>“Open”</strong>, or allow it in <strong>System Settings → Privacy &amp; Security</strong>. You only need to do this once.</div>'],
+       ["Open it in your music program",'Reopen your DAW and insert <strong>“Mr. M”</strong> (VST3 or AU) on a track. No DAW? Open <strong>Mr. M</strong> in Applications: it also works as a standalone program.']],
+     linux:[["Download the package",'On Debian/Ubuntu, click <strong>Download for Linux</strong> and wait for <code>Mr-M-Linux.deb</code>. On another distribution, download the portable <code>Mr-M-Linux.tar.gz</code>.'],
+       ["Install",'With the .deb: double-click and install through the app store, or run <code>sudo apt install ./Mr-M-Linux.deb</code> in the terminal. With the tar.gz: extract it and run <code>install.sh</code> — it copies the plugin to <code>~/.vst3</code>, no administrator password needed.'],
+       ["Open it in your music program",'Rescan the VST3 plugins in your DAW and insert <strong>“Mr. M”</strong> on a track. No DAW? Run the <code>mr-m</code> command: it also works as a standalone program.']]},
+    cardTitles:["In REAPER","Other programs"],
+    card1:['Install Mr. M (steps above).',
+      'In REAPER: <code>Options → Preferences → Plug-ins → VST</code> and click <strong>Re-scan</strong>.',
+      'Create a track, click <strong>FX</strong>, search for <strong>“Mr. M”</strong> and insert it.',
+      'Play with a MIDI keyboard or click the panel keys. The <strong>MODE</strong> switch toggles Mono, Poly and Unison; the <strong>REVERB</strong> knob (Output) opens the spring tank — at 0, the original dry sound.'],
+    card2:['Works in any DAW with <strong>VST3</strong> support — and, on Mac, also as <strong>AU</strong> (Logic, GarageBand). If the DAW was already open during installation, close and reopen it so it sees the new plugin.',
+      'With no DAW at all, the <strong>standalone</strong> opens as a regular program and plays from the computer or MIDI keyboard.'],
+    faq:[["Is it really free? Do I need an account?","It is free and needs no account at all — not even on GitHub. The buttons on this page download directly, no login."],
+      ["Windows / my antivirus complained about the installer. Is it a virus?",'The SmartScreen warning appears because the installer is new and has no commercial digital signature yet — not because anything is wrong with it. The source code is open and the installers are built publicly by GitHub Actions; anyone can check. To install: <strong>“More info” → “Run anyway”</strong>.'],
+      ["Why does the Mac block the first launch?",'Because the package is not yet signed/notarized by Apple (that requires a paid developer account). Right-click the file → <strong>“Open”</strong>, or allow it in Privacy &amp; Security. Only the first time.'],
+      ["Where does Mr. M get installed?",'On Windows, the VST3 goes to <code>C:\\Program Files\\Common Files\\VST3</code> and the standalone to <code>Program Files\\Mr. M</code>. On Mac, VST3/AU in the plugin folders under <code>/Library/Audio/Plug-Ins</code> and the app in Applications. On Linux (.deb), VST3 in <code>/usr/lib/vst3</code> and the <code>mr-m</code> command on the system.'],
+      ["How do I uninstall?",'On Windows, through the uninstaller in “Add or remove programs”. On Mac, delete the app from Applications and the <code>Mr. M.vst3</code>/<code>Mr. M.component</code> files from the plugin folders. On Linux, <code>sudo apt remove mr-m</code> (or delete <code>~/.vst3/Mr. M.vst3</code> if you used the portable package).'],
+      ["I installed it, but the plugin does not show up in the DAW.",'Almost always it is just a rescan: in REAPER, <code>Options → Preferences → Plug-ins → VST → Re-scan</code>. If the DAW was open during installation, close and reopen it. Also check you downloaded the version for your system.']],
+    footLinks:["Full manual","Source code","Versions","Suggest an improvement"],
+    support:"If Mr. M helped you make music, a contribution helps keep Yaguareté Audio plugins free and in development.",
+    revolutText:"Outside Brazil? Support via <strong>Revolut</strong> (dollars and other currencies — you choose the amount and currency on the Revolut screen):",
+    revolutBtn:"Donate via Revolut", revolutAlt:"Revolut QR code to support Yaguareté Audio",
+    pixAlt:"Pix QR code to support Yaguareté Audio",
+    pixText:"In Brazil? Support via <strong>Pix</strong>: scan the QR code or copy the code:",
+    pixCopy:"Copy Pix", pixCopied:"Copied!",
+    about:"Mr. M, by Yaguareté Audio, is an independent project, built from scratch and inspired by the classic synthesizers of the 70s. Not affiliated with any other manufacturer."},
+  es:{htmlLang:"es",
+    title:"Mr. M — sintetizador virtual gratuito (Windows, Mac y Linux)",
+    metaDesc:"Descarga e instala Mr. M, sintetizador virtual inspirado en los clásicos analógicos de 3 osciladores de los años 70. VST3 + standalone, Mono/Poly/Unison. Gratis, sin cuenta.",
+    logoAlt:"Logo de Yaguareté Audio: rostro abstracto de jaguar",
+    panelAlt:"Panel de Mr. M: gabinete de madera, knobs y switches como en los sintetizadores clásicos de los años 70, teclado de 44 teclas y ruedas de pitch y modulación.",
+    sub:"Sintetizador Virtual",
+    lead:'El sonido de los <strong>clásicos analógicos de 3 osciladores de los años 70</strong>, rehecho desde cero para tu computadora — con modos <strong>Mono, Poly y Unison</strong> y <strong>reverb de muelles</strong> en el Output.',
+    meta:'Gratis · Sin cuenta · Windows, Mac y Linux · Versión actual: <span class="version" id="version">%V%</span>',
+    caption:"Gabinete de madera bajo luz cálida de estudio, panel negro, switches balancín y las adiciones al panel clásico: el switch Mono/Poly/Unison y el knob REVERB de muelles.",
+    lblDownload:"Descarga", lblInstall:"Instalación", lblSound:"Primer Sonido", lblFaq:"Preguntas Frecuentes",
+    badge:"Tu sistema",
+    what:["Instalador completo, con desinstalador","Intel y Apple Silicon · VST3 + AU","Debian / Ubuntu"],
+    btn:["Descargar para Windows","Descargar para Mac","Descargar para Linux"],
+    alt:['¿Prefieres sin instalar? <a data-asset="Mr-M-Windows.zip" href="%H0%">versión portátil (.zip)</a>',
+         'Alternativa: <a data-asset="Mr-M-macOS.dmg" href="%H1%">imagen de disco (.dmg)</a>',
+         '¿Otra distribución? <a data-asset="Mr-M-Linux.tar.gz" href="%H2%">paquete portátil (.tar.gz)</a>'],
+    dlNote:"Un clic y la descarga comienza — sin registro, sin inicio de sesión. El botón de tu sistema ya viene destacado.",
+    tablist:"Sistema operativo",
+    steps:{
+     windows:[["Descarga el instalador",'Haz clic en <strong>Descargar para Windows</strong> arriba y espera a que se descargue el archivo <code>Mr-M-Windows-Installer.exe</code>.'],
+       ["Ejecútalo y continúa",'Haz doble clic en el archivo y sigue el asistente hasta el final. Instala el plugin VST3 en la carpeta estándar de Windows y el programa standalone, con desinstalador.<div class="warn"><strong>¿Apareció una pantalla azul de SmartScreen?</strong> Es normal en programas independientes nuevos. Haz clic en <strong>“Más información”</strong> y después en <strong>“Ejecutar de todas formas”</strong> para continuar.</div>'],
+       ["Ábrelo en tu programa de música",'En REAPER (u otro DAW), reescanea los plugins VST3 e inserta <strong>“Mr. M”</strong> en una pista — el paso a paso está justo abajo. ¿Sin DAW? Abre <strong>Mr. M</strong> desde el menú Inicio: también funciona como programa independiente.']],
+     macos:[["Descarga el instalador",'Haz clic en <strong>Descargar para Mac</strong> arriba y espera a que se descargue el archivo <code>Mr-M-macOS.pkg</code>. Funciona en Macs Intel y Apple Silicon.'],
+       ["Instala",'Haz doble clic en el archivo y sigue el instalador. Coloca el VST3 y el AU en las carpetas de plugins del Mac y el programa standalone en Aplicaciones.<div class="warn"><strong>¿El Mac bloqueó la apertura?</strong> Mr. M aún no tiene firma/notarización de Apple, así que Gatekeeper desconfía la primera vez. Haz clic con el <strong>botón derecho</strong> en el archivo y elige <strong>“Abrir”</strong>, o permítelo en <strong>Ajustes del Sistema → Privacidad y Seguridad</strong>. Solo hay que hacerlo una vez.</div>'],
+       ["Ábrelo en tu programa de música",'Reabre tu DAW e inserta <strong>“Mr. M”</strong> (VST3 o AU) en una pista. ¿Sin DAW? Abre <strong>Mr. M</strong> en Aplicaciones: también funciona como programa independiente.']],
+     linux:[["Descarga el paquete",'En Debian/Ubuntu, haz clic en <strong>Descargar para Linux</strong> y espera el <code>Mr-M-Linux.deb</code>. En otra distribución, descarga el <code>Mr-M-Linux.tar.gz</code> portátil.'],
+       ["Instala",'Con el .deb: haz doble clic e instala desde la tienda de aplicaciones, o ejecuta <code>sudo apt install ./Mr-M-Linux.deb</code> en la terminal. Con el tar.gz: extráelo y ejecuta <code>install.sh</code> — copia el plugin a <code>~/.vst3</code>, sin contraseña de administrador.'],
+       ["Ábrelo en tu programa de música",'Reescanea los plugins VST3 en tu DAW e inserta <strong>“Mr. M”</strong> en una pista. ¿Sin DAW? Ejecuta el comando <code>mr-m</code>: también funciona como programa independiente.']]},
+    cardTitles:["En REAPER","Otros programas"],
+    card1:['Instala Mr. M (pasos arriba).',
+      'En REAPER: <code>Options → Preferences → Plug-ins → VST</code> y haz clic en <strong>Re-scan</strong>.',
+      'Crea una pista, haz clic en <strong>FX</strong>, busca <strong>“Mr. M”</strong> e insértalo.',
+      'Toca con el teclado MIDI o haz clic en las teclas del panel. El switch <strong>MODE</strong> alterna Mono, Poly y Unison; el knob <strong>REVERB</strong> (Output) abre el tanque de muelles — en 0, sonido seco original.'],
+    card2:['Funciona en cualquier DAW con soporte <strong>VST3</strong> — y, en Mac, también como <strong>AU</strong> (Logic, GarageBand). Si el DAW ya estaba abierto durante la instalación, ciérralo y reábrelo para que vea el plugin nuevo.',
+      'Sin ningún DAW, el <strong>standalone</strong> se abre como programa común y toca con el teclado de la computadora o MIDI.'],
+    faq:[["¿Es gratis de verdad? ¿Necesito una cuenta?","Es gratis y no necesita ninguna cuenta — ni siquiera en GitHub. Los botones de esta página descargan directamente, sin inicio de sesión."],
+      ["Windows / el antivirus se quejó del instalador. ¿Es un virus?",'El aviso de SmartScreen aparece porque el instalador es nuevo y aún no tiene firma digital comercial — no porque haya algo mal con él. El código fuente es abierto y los instaladores se generan públicamente con GitHub Actions; cualquiera puede comprobarlo. Para instalar: <strong>“Más información” → “Ejecutar de todas formas”</strong>.'],
+      ["¿Por qué el Mac bloquea la primera apertura?",'Porque el paquete aún no está firmado/notarizado por Apple (eso exige una cuenta paga de desarrollador). Haz clic con el botón derecho en el archivo → <strong>“Abrir”</strong>, o permítelo en Privacidad y Seguridad. Solo la primera vez.'],
+      ["¿Dónde se instala Mr. M?",'En Windows, el VST3 va a <code>C:\\Program Files\\Common Files\\VST3</code> y el standalone a <code>Program Files\\Mr. M</code>. En Mac, VST3/AU en las carpetas de plugins de <code>/Library/Audio/Plug-Ins</code> y la app en Aplicaciones. En Linux (.deb), VST3 en <code>/usr/lib/vst3</code> y el comando <code>mr-m</code> en el sistema.'],
+      ["¿Cómo lo desinstalo?",'En Windows, con el desinstalador en “Agregar o quitar programas”. En Mac, borra la app de Aplicaciones y los archivos <code>Mr. M.vst3</code>/<code>Mr. M.component</code> de las carpetas de plugins. En Linux, <code>sudo apt remove mr-m</code> (o borra <code>~/.vst3/Mr. M.vst3</code> si usaste el portátil).'],
+      ["Lo instalé, pero el plugin no aparece en el DAW.",'Casi siempre es solo reescanear: en REAPER, <code>Options → Preferences → Plug-ins → VST → Re-scan</code>. Si el DAW estaba abierto durante la instalación, ciérralo y reábrelo. Comprueba también que descargaste la versión de tu sistema.']],
+    footLinks:["Manual completo","Código fuente","Versiones","Sugerir una mejora"],
+    support:"Si Mr. M te ayudó a hacer música, una contribución ayuda a mantener los plugins de Yaguareté Audio gratuitos y en desarrollo.",
+    revolutText:"¿Fuera de Brasil? Apoya vía <strong>Revolut</strong> (dólares y otras monedas — eliges el monto y la moneda en la pantalla de Revolut):",
+    revolutBtn:"Donar vía Revolut", revolutAlt:"Código QR de Revolut para apoyar a Yaguareté Audio",
+    pixAlt:"Código QR de Pix para apoyar a Yaguareté Audio",
+    pixText:"¿En Brasil? Apoya vía <strong>Pix</strong>: escanea el código QR o copia el código:",
+    pixCopy:"Copiar Pix", pixCopied:"¡Copiado!",
+    about:"Mr. M, de Yaguareté Audio, es un proyecto independiente, hecho desde cero e inspirado en los sintetizadores clásicos de los años 70. Sin afiliación con ningún otro fabricante."}
+  };
+  var current = "pt";
+  function q(s){ return document.querySelector(s); }
+  function qa(s){ return Array.prototype.slice.call(document.querySelectorAll(s)); }
+  function apply(lang){
+    if (!T[lang]) lang = "pt";
+    current = lang;
+    var t = T[lang];
+    var versionEl = document.getElementById("version");
+    var version = versionEl ? versionEl.textContent : "v0.7.3";
+    var altHrefs = qa(".dl-card .alt a").map(function(a){ return a.getAttribute("href"); });
+    document.documentElement.lang = t.htmlLang;
+    document.title = t.title;
+    var md = q('meta[name="description"]'); if (md) md.setAttribute("content", t.metaDesc);
+    var logo = q(".plaque img"); if (logo) logo.alt = t.logoAlt;
+    var shot = q(".panel-shot img"); if (shot) shot.alt = t.panelAlt;
+    q(".plaque .sub").textContent = t.sub;
+    q(".hero .lead").innerHTML = t.lead;
+    q(".hero .meta").innerHTML = t.meta.replace("%V%", version);
+    q(".panel-shot figcaption").textContent = t.caption;
+    q("#lbl-download").textContent = t.lblDownload;
+    q("#lbl-instalacao").textContent = t.lblInstall;
+    q("#lbl-som").textContent = t.lblSound;
+    q("#lbl-faq").textContent = t.lblFaq;
+    qa(".dl-card .badge").forEach(function(el){ el.textContent = t.badge; });
+    qa(".dl-card .what").forEach(function(el,i){ el.textContent = t.what[i]; });
+    qa(".dl-card .btn").forEach(function(el,i){
+      var small = el.querySelector("small");
+      el.childNodes[0].textContent = t.btn[i];
+      if (small && !el.contains(small)) el.appendChild(small);
+    });
+    qa(".dl-card .alt").forEach(function(el,i){
+      el.innerHTML = t.alt[i].replace("%H"+i+"%", altHrefs[i] || "#");
+    });
+    q(".dl-note").textContent = t.dlNote;
+    q(".tabs").setAttribute("aria-label", t.tablist);
+    ["windows","macos","linux"].forEach(function(os){
+      qa("#steps-"+os+" li").forEach(function(li,i){
+        li.querySelector("h3").textContent = t.steps[os][i][0];
+        li.querySelector("p").innerHTML = t.steps[os][i][1];
+      });
+    });
+    qa(".cols .card h3").forEach(function(el,i){ el.textContent = t.cardTitles[i]; });
+    qa(".cols .card")[0].querySelectorAll("li").forEach(function(li,i){ li.innerHTML = t.card1[i]; });
+    qa(".cols .card")[1].querySelectorAll("p").forEach(function(p,i){ p.innerHTML = t.card2[i]; });
+    qa("#faq details").forEach(function(d,i){
+      d.querySelector("summary").textContent = t.faq[i][0];
+      d.querySelector("p").innerHTML = t.faq[i][1];
+    });
+    qa("footer .links a").forEach(function(a,i){ a.textContent = t.footLinks[i]; });
+    var fp = qa("footer > p");
+    fp[0].textContent = t.support;
+    fp[1].innerHTML = t.revolutText;
+    var revBtn = q('footer a[href*="revolut.me"]'); if (revBtn) revBtn.textContent = t.revolutBtn;
+    var revQr = q('footer img[src*="revolut-qr"]'); if (revQr) revQr.alt = t.revolutAlt;
+    var pixQr = q('footer img[src*="pix-qr"]'); if (pixQr) pixQr.alt = t.pixAlt;
+    fp[5].innerHTML = t.pixText;
+    var pixBtn = document.getElementById("pix-copy");
+    if (pixBtn) pixBtn.textContent = t.pixCopy;
+    fp[fp.length-1].textContent = t.about;
+    qa(".langbar button").forEach(function(b){
+      b.setAttribute("aria-pressed", b.getAttribute("data-lang") === lang ? "true" : "false");
+    });
+    try { localStorage.setItem("mrm-lang", lang); } catch(e){}
+  }
+  qa(".langbar button").forEach(function(b){
+    b.addEventListener("click", function(){ apply(b.getAttribute("data-lang")); });
+  });
+  var pixBtn = document.getElementById("pix-copy");
+  if (pixBtn) pixBtn.onclick = function(){
+    navigator.clipboard.writeText(document.getElementById("pix-code").value);
+    pixBtn.textContent = T[current].pixCopied;
+  };
+  var saved = null;
+  try { saved = localStorage.getItem("mrm-lang"); } catch(e){}
+  var nav = (navigator.language || "pt").toLowerCase();
+  var initial = saved || (nav.indexOf("es") === 0 ? "es" : nav.indexOf("en") === 0 ? "en" : "pt");
+  apply(initial);
 })();
 </script>
 </body>
