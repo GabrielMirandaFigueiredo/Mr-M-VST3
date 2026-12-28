@@ -594,12 +594,14 @@ Qualquer pessoa pode propor melhorias ao Mr. M:
 Se o Mr. M te ajudou a fazer música, considere apoiar o desenvolvimento —
 cada contribuição ajuda a manter os plugins da Yaguareté Audio gratuitos.
 
-**Fora do Brasil? Apoie via PayPal** (dólar e outras moedas — o valor e a
-moeda você escolhe na tela do PayPal):
+**Fora do Brasil? Apoie via Revolut** (dólar e outras moedas — o valor e a
+moeda você escolhe na tela da Revolut):
 
 <p align="center">
-  <a href="https://www.paypal.com/donate/?business=gabrielfigueiredo10%40gmail.com&amp;no_recurring=0&amp;item_name=Mr.+M+%E2%80%94+Yaguaret%C3%A9+Audio&amp;currency_code=USD"><img src="https://img.shields.io/badge/PayPal-Doar-0070ba?style=for-the-badge&amp;logo=paypal&amp;logoColor=white" alt="Doar via PayPal" height="40"></a>
+  <a href="https://revolut.me/gabrielmfigueiredo"><img src="https://img.shields.io/badge/Revolut-Doar-191c1f?style=for-the-badge&amp;logo=revolut&amp;logoColor=white" alt="Doar via Revolut" height="40"></a>
 </p>
+
+<p align="center"><img src="docs/images/revolut-qr.svg" width="200" alt="QR code Revolut para apoiar a Yaguareté Audio"></p>
 
 **Do Brasil? Apoie via Pix** — escaneie o QR code ou use o Pix copia e cola:
 
