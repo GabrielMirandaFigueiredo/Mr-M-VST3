@@ -207,14 +207,18 @@
 
   /* ---------- seletor de idioma ---------- */
   .langbar{position:absolute; top:14px; right:38px; z-index:4; display:flex; gap:6px}
-  .langbar button{font-size:20px; line-height:1; padding:5px 7px; border-radius:8px; cursor:pointer;
+  .langbar button{display:inline-flex; align-items:center; gap:5px; font-size:11px; font-weight:700;
+    letter-spacing:.08em; color:var(--ink-dim); line-height:1; padding:5px 7px; border-radius:8px; cursor:pointer;
     border:1px solid var(--line); background:rgba(20,17,13,.72); filter:grayscale(.65); opacity:.75;
     transition:filter .15s ease, opacity .15s ease, transform .06s ease}
+  .langbar button svg{display:block; width:28px; height:20px; border-radius:3px;
+    box-shadow:0 0 0 1px rgba(0,0,0,.45), 0 1px 3px rgba(0,0,0,.5)}
   .langbar button:hover{filter:none; opacity:1}
   .langbar button[aria-pressed="true"]{filter:none; opacity:1; border-color:var(--orange);
     box-shadow:0 0 0 1px var(--orange), 0 4px 12px rgba(224,123,42,.35)}
   .langbar button:active{transform:translateY(1px)}
-  @media (max-width:640px){ .langbar{right:34px; top:10px} .langbar button{font-size:17px; padding:4px 5px} }
+  @media (max-width:640px){ .langbar{right:34px; top:10px} .langbar button{padding:4px 5px}
+    .langbar button svg{width:24px; height:17px} }
   @media (prefers-reduced-motion:reduce){ html{scroll-behavior:auto} .btn,.tab{transition:none} }
 </style>
 </head>
@@ -223,9 +227,9 @@
  <div class="faceplate">
   <span class="screw tl" aria-hidden="true"></span><span class="screw tr" aria-hidden="true"></span>
   <nav class="langbar" aria-label="Idioma / Language / Idioma">
-    <button type="button" data-lang="pt" aria-pressed="true" title="Português" aria-label="Português">🇧🇷</button>
-    <button type="button" data-lang="en" aria-pressed="false" title="English" aria-label="English">🇺🇸</button>
-    <button type="button" data-lang="es" aria-pressed="false" title="Español" aria-label="Español">🇪🇸</button>
+    <button type="button" data-lang="pt" aria-pressed="true" title="Português" aria-label="Português"><svg viewBox="0 0 28 20" aria-hidden="true"><rect width="28" height="20" fill="#009739"/><polygon points="14,2.5 25,10 14,17.5 3,10" fill="#fedf00"/><circle cx="14" cy="10" r="4" fill="#012169"/><path d="M10.2 8.4 Q14 11.4 17.8 11.2" stroke="#fff" stroke-width="1.1" fill="none"/></svg>BR</button>
+    <button type="button" data-lang="en" aria-pressed="false" title="English" aria-label="English"><svg viewBox="0 0 28 20" aria-hidden="true"><rect width="28" height="20" fill="#fff"/><g fill="#b22234"><rect y="0" width="28" height="1.54"/><rect y="3.08" width="28" height="1.54"/><rect y="6.15" width="28" height="1.54"/><rect y="9.23" width="28" height="1.54"/><rect y="12.31" width="28" height="1.54"/><rect y="15.38" width="28" height="1.54"/><rect y="18.46" width="28" height="1.54"/></g><rect width="12" height="10.77" fill="#3c3b6e"/><g fill="#fff"><circle cx="2" cy="2" r=".8"/><circle cx="5" cy="2" r=".8"/><circle cx="8" cy="2" r=".8"/><circle cx="11" cy="2" r=".8"/><circle cx="3.5" cy="4.4" r=".8"/><circle cx="6.5" cy="4.4" r=".8"/><circle cx="9.5" cy="4.4" r=".8"/><circle cx="2" cy="6.8" r=".8"/><circle cx="5" cy="6.8" r=".8"/><circle cx="8" cy="6.8" r=".8"/><circle cx="11" cy="6.8" r=".8"/><circle cx="3.5" cy="9.2" r=".8"/><circle cx="6.5" cy="9.2" r=".8"/><circle cx="9.5" cy="9.2" r=".8"/></g></svg>US</button>
+    <button type="button" data-lang="es" aria-pressed="false" title="Español" aria-label="Español"><svg viewBox="0 0 28 20" aria-hidden="true"><rect width="28" height="20" fill="#aa151b"/><rect y="5" width="28" height="10" fill="#f1bf00"/><rect x="6" y="7.5" width="3.4" height="5" rx=".6" fill="#aa151b"/><rect x="6.8" y="8.3" width="1.8" height="2" fill="#f1bf00"/></svg>ES</button>
   </nav>
   <span class="screw bl" aria-hidden="true"></span><span class="screw br" aria-hidden="true"></span>
 
