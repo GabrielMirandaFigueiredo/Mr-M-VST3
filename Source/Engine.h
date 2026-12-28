@@ -34,37 +34,37 @@ constexpr double kModFilterOctaves = 1.45;
 // manual (5.36) pede cliques de 2-5 s no minimo do LO. Com LO=-48 st,
 // base 43,65 Hz (Fa1, a tecla mais grave) da 0,34 / 2,73 / 21,8 Hz.
 constexpr double kOsc3FreeBaseHz = 43.65;
-// External input: ganho do caminho (pre-amplificador de ganho alto no
-// original; service manual 2.2.8: volume -> amplificador de ganho 200 ->
-// switch do mixer, com o driver da lampada OVERLOAD tomado dessa saida).
-// O pre-amplificador satura: drive linear extLevel (0..1) * kExtGain *
-// fonte, depois teto suave kExtCeil * tanh(drive/kExtCeil) em unidades do
-// mixer (1 oscilador em 10/10 vale ~1,0). Calibracao medida (nota 45,
-// patch de fabrica, RMS 1-5 s): com kExtGain=1,5 linear o feedback era
-// modesto demais (RMS 0,152 -> 0,180 em 5/10 -> 0,223 em 10/10, pico
-// quase parado) e o sinal externo limpo demais (senoide 0,7 de pico em
-// 10/10: RMS 0,20, THD 0,4%). Com 4,0 + teto 1,7: feedback RMS 0,203 /
-// 0,257 / 0,321 / 0,405 em 3/5/7/10 (obvio ja no meio do curso, grito
-// controlado no topo, pico <= 0,99 pelo teto de saida; auto-sustenta sem
-// oscilador so de ~7/10 para cima com filtro aberto) e a senoide
-// externa satura como um pre-amplificador de verdade (THD ~1,8% em 3/10,
-// ~4,5% em 5/10, ~13% em 10/10). O caminho e acoplado em AC (high-pass
-// ~12 Hz, como os capacitores do original): sem isso, ganho alto no laco
-// de feedback travava em DC (saida saturada constante, som sumindo apos
-// o DC blocker) em vez de saturar musicalmente.
-constexpr double kExtGain = 4.0;
-constexpr double kExtCeil = 1.7;
-// Limiar da lampada OVERLOAD, nas mesmas unidades do drive linear
-// (depois do volume, antes do switch e da saturacao, como no original:
-// a lampada responde mesmo com o switch do mixer desligado e indica o
-// pre-amplificador entrando em clipping). Service manual 2.2.9: acende a
-// ~1,2 V na saida do amplificador e fica acesa por um tempo (envelope com
-// release). Aqui: envelope de |extLevel*kExtGain*fonte| >= 0,80 acende;
-// ex.: fonte externa de 0,7 de pico acende a partir de ~2,9/10 no volume
-// (onde o THD comeca, ~1,8%), feedback no patch de fabrica pisca entre
-// 3/10 e 5/10 (subir o volume ate a lampada piscar nos picos, como manda
-// o manual do proprietario).
-constexpr double kOverloadThreshold = 0.80;
+// External input (candidata ext/noise v2, 27/12/2026, recalibrada
+// pelos videos do truque LOW->EXT depois da v1 rejeitada pelo Gabriel:
+// loop na escala da saida LOW -- 2-3 so engrossa, 5 sweet spot, 7
+// overdrive, 10 forte -- e EQ que nao deixa o fundamental dominar):
+// topologia do
+// original (service manual 2.2.8): jack -> pre-amplificador de
+// microfone (ganho alto, 10 mV-2 V) -> EXTERNAL INPUT VOLUME (pot
+// linear do mixer) -> amplificador de ganho 200 -> switch do mixer;
+// a lampada OVERLOAD le a saida desse amplificador (2.2.9, ~1,2 V) e
+// responde com o switch desligado. Dois estagios saturando de forma
+// assimetrica (tetos positivo/negativo diferentes = harmonicos pares,
+// carater overdrive) com acoplamento AC e enfase de medios antes do
+// clip (corta subgrave, empurra medios -- o comportamento que o
+// Gabriel ouve no original). Sem cabo, a saida principal atenuada
+// ("attenuated slightly", manual da re-edicao) volta normalizada ao
+// jack, pos-VOLUME: os dois knobs mandam no overdrive e a faixa
+// musical fica em VOLUME <= 6. Processado na taxa oversampled
+// (fonte interpolada) p/ o clip nao aliasar. Calibracao por medicao
+// em tools/ext_noise_ab.cpp / docs/ext-noise-candidata.md.
+constexpr double kExtPreGain = 3.6;      // pre de microfone (antes do knob)
+constexpr double kExtPreCeilPos = 0.95;  // tetos assimetricos do pre
+constexpr double kExtPreCeilNeg = 0.68;
+constexpr double kExtAmpGain = 4.6;      // amplificador "ganho 200" normalizado
+constexpr double kExtAmpCeilPos = 1.90;
+constexpr double kExtAmpCeilNeg = 1.45;
+constexpr double kExtFeedbackAtten = 0.27;  // tomada na escala LOW
+// Limiar da lampada: envelope do drive linear do amplificador de
+// ganho 200 (depois do knob, antes do switch/clip final). Calibrado
+// p/ acender antes da distorcao audivel com senoide de -30 dB em
+// 1 kHz (service manual 5.26) e piscar nos picos em uso musical.
+constexpr double kOverloadThreshold = 0.60;
 // Tom de referencia A-440: nao e soma fixa pos-motor; entra no caminho de
 // saida principal, sujeito a POWER, MAIN OUTPUT e ao VOLUME principal
 // (como no original). NAO depende do VOLUME do PHONES (ver abaixo).
@@ -87,6 +87,44 @@ constexpr double kA440Level = 0.15;
 
 inline double clampd(double v, double lo, double hi) { return std::min(hi, std::max(lo, v)); }
 inline double midiToFreq(double note) { return 440.0 * std::pow(2.0, (note - 69.0) / 12.0); }
+
+// Biquad RBJ p/ condicionamento do external input (taxa oversampled).
+struct Biquad {
+    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+    double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    void reset() { x1 = x2 = y1 = y2 = 0.0; }
+    double process(double x) {
+        double y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1; x1 = x; y2 = y1; y1 = y;
+        if (!std::isfinite(y)) { reset(); return 0.0; }
+        return y;
+    }
+    void highpass(double fc, double q, double sr) {
+        double w = 2.0 * kPi * fc / sr, alpha = std::sin(w) / (2.0 * q), cw = std::cos(w);
+        double a0 = 1.0 + alpha;
+        b0 = ((1.0 + cw) / 2.0) / a0; b1 = (-(1.0 + cw)) / a0; b2 = b0;
+        a1 = (-2.0 * cw) / a0; a2 = (1.0 - alpha) / a0; reset();
+    }
+    void lowpass(double fc, double q, double sr) {
+        double w = 2.0 * kPi * fc / sr, alpha = std::sin(w) / (2.0 * q), cw = std::cos(w);
+        double a0 = 1.0 + alpha;
+        b0 = ((1.0 - cw) / 2.0) / a0; b1 = (1.0 - cw) / a0; b2 = b0;
+        a1 = (-2.0 * cw) / a0; a2 = (1.0 - alpha) / a0; reset();
+    }
+    void peaking(double fc, double q, double gainDb, double sr) {
+        double w = 2.0 * kPi * fc / sr, alpha = std::sin(w) / (2.0 * q), cw = std::cos(w);
+        double A = std::pow(10.0, gainDb / 40.0);
+        double a0 = 1.0 + alpha / A;
+        b0 = (1.0 + alpha * A) / a0; b1 = (-2.0 * cw) / a0; b2 = (1.0 - alpha * A) / a0;
+        a1 = (-2.0 * cw) / a0; a2 = (1.0 - alpha / A) / a0; reset();
+    }
+};
+// Clip assimetrico de transistor: ganho unitario em sinal pequeno,
+// tetos diferentes por polaridade (harmonicos pares).
+inline double asymClip(double x, double ceilPos, double ceilNeg) {
+    return x >= 0.0 ? ceilPos * std::tanh(x / ceilPos)
+                    : -ceilNeg * std::tanh(-x / ceilNeg);
+}
 
 // Posicoes do seletor de forma de onda. A posicao 1 (TriSaw) no osc3 e a
 // serra invertida do original (ver Oscillator::process).
@@ -396,43 +434,65 @@ struct Voice {
     std::array<double, 7> pink{{0, 0, 0, 0, 0, 0, 0}};      // noise do mixer
     std::array<double, 7> modPink{{0, 0, 0, 0, 0, 0, 0}};   // noise de modulacao
     double modRed = 0.0;
+    Biquad noiseWhiteLp;   // banda do branco analogico
+    double noisePinkHpX = 0.0, noisePinkHpY = 0.0;  // desvio grave do pink
     uint64_t age = 0;
     bool isActive() const { return ampEnv.isActive(); }
 };
 
 // ---------------------------------------------------------------- reverb
-// Tanque de molas (spring) tipo amplificador Fender (ciclo 5): 3 molas
-// em paralelo com tempos de ida diferentes, cada uma um laco de atraso
-// com realimentacao, amortecimento passa-baixas no laco (brilho que
-// escurece a cada reflexao) e uma cadeia de allpasses dispersivos em
-// serie DENTRO do laco -- e a dispersao que faz o "drip"/chirp metalico:
-// o atraso de grupo dos allpasses (g > 0) e maior nos graves, entao num
-// transiente os agudos chegam primeiro e os graves depois (chirp
-// descendente), e cada reflexao atravessa a cadeia de novo, espalhando
-// mais. Entrada condicionada como o tanque real (passa-altas ~160 Hz,
-// passa-baixas ~5,2 kHz: o tanque nao reproduz nem sub nem brilho de
-// estudio). Decay medio: RT60 alvo ~1,9-2,5 s por mola (ganho de laco
-// calculado do tempo de ida e volta real, em qualquer sample rate).
-// Sem alocacao no process: buffers nascem no prepare(). Estabilidade:
-// |fb| < 1, allpass tem magnitude 1 e o passa-baixas so atenua, logo o
-// laco e contrativo em qualquer frequencia; estados minusculos sao
-// zerados (sem denormal) e qualquer nao-finito limpa a mola.
+// Tanque de molas (spring) tipo amplificador Fender, v2 (27/12/2026,
+// pedido do Gabriel: mais qualidade e mais longo que o ciclo 5, cujo
+// RT60 ~2,5 s soava curto e com timbre de sino digital).
+// O que mudou e por que:
+//  - 4 molas (eram 3) com tempos incomensuraveis: mais densidade e
+//    menos flutter/eco metalico regular. (Acoplamento de amplitude
+//    entre molas foi testado e descartado por medicao: vazava
+//    energia a cada volta e o RT60 desabava.)
+//  - Dispersao mais fina: 7 allpasses por mola (eram 5) com atrasos
+//    menores e g menor (0,42-0,55; era 0,58-0,66): o chirp/drip
+//    continua (agudos chegam antes dos graves), mas sem as
+//    ressonancias estreitas que soavam a sino.
+//  - Decay mais longo: RT60 4,2/3,8/3,4/3,0 s por mola (era
+//    1,85-2,45 s), ganho de laco calculado do tempo de volta real.
+//  - Amortecimento dependente de frequencia por MISTURA (nao filtro
+//    em serie no laco, que com voltas de ~30 ms comia dezenas de
+//    dB/s): perda limitada por volta nos agudos + subtracao de
+//    fracao do grave extremo p/ a cauda longa nao virar lama.
+//  - Pre-delay de ~16 ms + difusao de entrada (2 allpasses curtos):
+//    separa o ataque seco da primeira chegada da mola, como o tempo
+//    de ida real pelo tanque.
+//  - Saida em 2 taps por mola (pos-dispersao + tap tardio da linha):
+//    reflexoes iniciais mais densas, menos "ping" isolado.
+//  - Transdutor com saturacao suave (tanh) e banda um pouco mais
+//    larga (HP 140 Hz, LP 6,5 kHz): drip presente sem aspereza.
+// Estabilidade: |fb| < 1 em cada laco independente,
+// allpass |H|=1, filtros so atenuam: laco contrativo em qualquer
+// frequencia. Sem alocacao no process; denormal zerado; nao-finito
+// limpa o tanque. Mix 0 continua bypass exato (motor nem chama).
 class SpringReverb {
 public:
     void prepare(double sampleRate) {
         sr = sampleRate;
-        // Condicionamento de entrada (1 polo cada).
-        inHpCoeff = std::exp(-2.0 * kPi * 160.0 / sr);
-        inLpCoeff = 1.0 - std::exp(-2.0 * kPi * 5200.0 / sr);
-        // Molas: tempos de ida incommensuraveis (sem eco harmonico),
-        // RT60 e peso proprios. Atrasos dos allpasses dispersivos em
-        // ms, diferentes por mola/estagio (dispersao nao periodica).
+        inHpCoeff = std::exp(-2.0 * kPi * 140.0 / sr);
+        inLpCoeff = 1.0 - std::exp(-2.0 * kPi * 6500.0 / sr);
+        // Pre-delay + difusao de entrada.
+        preLine.assign((size_t)std::max(16, (int)std::lround(0.016 * sr)), 0.0);
+        prePos = 0;
+        const double inApMs[2] = {0.37, 0.23};
+        for (int a = 0; a < 2; ++a) {
+            inAps[a].buf.assign(
+                (size_t)std::max(2, (int)std::lround(inApMs[a] * 0.001 * sr)), 0.0);
+            inAps[a].pos = 0;
+            inAps[a].g = 0.45 - 0.07 * a;
+        }
         struct Spec { double delayMs, rt60, weight, inGain;
-                      std::array<double, 5> apMs; double apG; double dampHz; };
+                      std::array<double, 7> apMs; double apG; double dampHz; };
         static const Spec specs[kSprings] = {
-            {31.7, 2.45, 1.00, 1.00, {{0.61, 0.43, 0.29, 0.19, 0.11}}, 0.62, 3900.0},
-            {39.3, 2.15, 0.85, 0.90, {{0.53, 0.37, 0.23, 0.17, 0.09}}, 0.58, 3500.0},
-            {47.9, 1.85, 0.70, 0.80, {{0.71, 0.47, 0.31, 0.13, 0.07}}, 0.66, 3100.0},
+            {29.3, 4.2, 1.00, 0.95, {{0.47, 0.37, 0.29, 0.21, 0.15, 0.11, 0.07}}, 0.52, 3400.0},
+            {36.7, 3.8, 0.90, 0.90, {{0.41, 0.33, 0.25, 0.19, 0.13, 0.09, 0.06}}, 0.49, 3000.0},
+            {44.9, 3.4, 0.80, 0.85, {{0.53, 0.39, 0.27, 0.17, 0.12, 0.08, 0.05}}, 0.55, 2700.0},
+            {53.1, 3.0, 0.70, 0.80, {{0.43, 0.31, 0.23, 0.16, 0.11, 0.07, 0.05}}, 0.46, 2400.0},
         };
         double weightSum = 0.0;
         for (int i = 0; i < kSprings; ++i) {
@@ -445,18 +505,21 @@ public:
             s.inGain = sp.inGain;
             weightSum += sp.weight;
             s.dampCoeff = 1.0 - std::exp(-2.0 * kPi * sp.dampHz / sr);
-            double apGroupMs = 0.0;  // atraso de grupo medio da cadeia
-            for (int a = 0; a < 5; ++a) {
+            s.loopHpCoeff = std::exp(-2.0 * kPi * 150.0 / sr);
+            double apGroupMs = 0.0;
+            for (int a = 0; a < 7; ++a) {
                 int d = std::max(2, (int)std::lround(sp.apMs[(size_t)a] * 0.001 * sr));
                 s.aps[(size_t)a].buf.assign((size_t)d, 0.0);
                 s.aps[(size_t)a].pos = 0;
-                // g varia um pouco por estagio: dispersao menos regular.
-                s.aps[(size_t)a].g = sp.apG - 0.03 * a;
+                s.aps[(size_t)a].g = sp.apG - 0.02 * a;
                 apGroupMs += sp.apMs[(size_t)a];
             }
-            // Ganho do laco p/ o RT60 alvo: fb^(RT60/Tvolta) = 1e-3.
             double roundTripSec = (sp.delayMs + apGroupMs) * 0.001;
-            s.fb = std::pow(10.0, -3.0 * roundTripSec / sp.rt60);
+            // Compensacao das perdas dos filtros do laco (LP+HP comem
+            // ~2/3 do decaimento): sem isto o RT60 medido fica ~1/3
+            // do alvo. Calibrado por medicao (docs/reverb-v2.md).
+            double fbIdeal = std::pow(10.0, -3.0 * roundTripSec / sp.rt60);
+            s.fb = 1.0 - (1.0 - fbIdeal) * 0.55;
         }
         outNorm = 1.0 / weightSum;
         reset();
@@ -467,52 +530,88 @@ public:
             std::fill(s.line.begin(), s.line.end(), 0.0);
             s.pos = 0;
             s.dampState = 0.0;
+            s.loopHpX = s.loopHpY = 0.0;
             for (auto& ap : s.aps) {
                 std::fill(ap.buf.begin(), ap.buf.end(), 0.0);
                 ap.pos = 0;
             }
         }
+        std::fill(preLine.begin(), preLine.end(), 0.0);
+        prePos = 0;
+        for (auto& ap : inAps) {
+            std::fill(ap.buf.begin(), ap.buf.end(), 0.0);
+            ap.pos = 0;
+        }
         inHpX = inHpY = inLpState = 0.0;
     }
 
-    // Uma amostra: entra o sinal seco (pos-volume), sai so o molhado
-    // (sem o seco; quem mistura e o motor). Nivel calibrado p/ o ganho
-    // de mix do motor (kReverbMaxWetGain): ver docs/ciclo5-reverb.md.
+    // Uma amostra: entra o sinal seco (pos-volume), sai so o molhado.
     double process(double in) {
         if (!std::isfinite(in)) in = 0.0;
-        // Transdutor de entrada: banda do tanque.
+        // Transdutor de entrada: banda do tanque + saturacao suave.
         double hp = inHpCoeff * (inHpY + in - inHpX);
         inHpX = in; inHpY = hp;
         inLpState += inLpCoeff * (hp - inLpState);
-        double drive = inLpState;
+        double drive = 0.85 * std::tanh(inLpState / 0.85);
         if (!std::isfinite(drive)) { reset(); return 0.0; }
+        // Pre-delay + difusao inicial.
+        double pre = preLine[(size_t)prePos];
+        preLine[(size_t)prePos] = drive;
+        prePos = (prePos + 1) % (int)preLine.size();
+        for (auto& ap : inAps) pre = ap.process(pre);
+        drive = pre;
 
-        double wet = 0.0;
-        for (auto& s : springs) {
+        // Leitura + dispersao de cada mola antes de escrever (o
+        // acoplamento usa o estado atual de todas).
+        double dispersed[kSprings];
+        double lateTap[kSprings];
+        double sumDispersed = 0.0;
+        for (int i = 0; i < kSprings; ++i) {
+            Spring& s = springs[(size_t)i];
             double delayed = s.line[(size_t)s.pos];
-            // Amortecimento: cada reflexao volta mais escura.
+            // Tap tardio: 1/3 da linha a frente da leitura principal.
+            int tapPos = (s.pos + (int)s.line.size() / 3) % (int)s.line.size();
+            lateTap[i] = s.line[(size_t)tapPos];
+            // Amortecimento por mistura (nao filtro em serie): com
+            // voltas de ~30 ms, um passa-baixas em serie comeria
+            // dezenas de dB/s nos medios. Aqui a perda maxima por
+            // volta e limitada (~18% nos agudos extremos).
             s.dampState += s.dampCoeff * (delayed - s.dampState);
-            double dispersed = s.dampState;
-            for (auto& ap : s.aps) dispersed = ap.process(dispersed);
-            double write = s.inGain * drive + s.fb * dispersed;
+            double d = delayed + 0.18 * (s.dampState - delayed);
+            for (auto& ap : s.aps) d = ap.process(d);
+            // Anti-lama grave por mistura: subtrai fracao do grave
+            // extremo (loopHpY = passa-baixas de ~150 Hz do sinal).
+            s.loopHpY += (1.0 - s.loopHpCoeff) * (d - s.loopHpY);
+            double hpOut = d - 0.30 * s.loopHpY;
+            dispersed[i] = hpOut;
+            sumDispersed += hpOut;
+        }
+        double wet = 0.0;
+        for (int i = 0; i < kSprings; ++i) {
+            Spring& s = springs[(size_t)i];
+            // Sem acoplamento de amplitude entre molas: qualquer
+            // mistura parcial vaza energia a cada volta (medido:
+            // RT60 desabava p/ ~1 s) ou instabiliza o modo comum.
+            // A densidade vem das 4 molas incomensuraveis + taps.
+            (void)sumDispersed;
+            double coupled = dispersed[i];
+            double write = s.inGain * drive + s.fb * coupled;
             if (!std::isfinite(write)) write = 0.0;
-            if (std::abs(write) < 1e-15) write = 0.0;  // sem denormal
+            if (std::abs(write) < 1e-15) write = 0.0;
             s.line[(size_t)s.pos] = write;
             s.pos = (s.pos + 1) % (int)s.line.size();
-            // Saida pos-dispersao: ja a primeira chegada tem o chirp.
-            wet += s.weight * dispersed;
+            wet += s.weight * (dispersed[i] + 0.45 * lateTap[i]);
         }
         wet *= outNorm;
         return std::isfinite(wet) ? wet : 0.0;
     }
 
 private:
-    static constexpr int kSprings = 3;
+    static constexpr int kSprings = 4;
     struct Allpass {
         std::vector<double> buf;
         int pos = 0;
-        double g = 0.6;
-        // Schroeder: w = x + g*w[n-D]; y = w[n-D] - g*w. |H| = 1.
+        double g = 0.5;
         double process(double x) {
             double wd = buf[(size_t)pos];
             double w = x + g * wd;
@@ -525,24 +624,27 @@ private:
     struct Spring {
         std::vector<double> line;
         int pos = 0;
-        std::array<Allpass, 5> aps;
-        double fb = 0.85, weight = 1.0, inGain = 1.0;
-        double dampCoeff = 0.4, dampState = 0.0;
+        std::array<Allpass, 7> aps;
+        double fb = 0.9, weight = 1.0, inGain = 1.0;
+        double dampCoeff = 0.5, dampState = 0.0;
+        double loopHpCoeff = 0.98, loopHpX = 0.0, loopHpY = 0.0;
     };
     std::array<Spring, kSprings> springs;
+    std::vector<double> preLine;
+    int prePos = 0;
+    std::array<Allpass, 2> inAps;
     double sr = 48000.0;
     double inHpCoeff = 0.98, inLpCoeff = 0.5;
     double inHpX = 0.0, inHpY = 0.0, inLpState = 0.0;
-    double outNorm = 0.4;
+    double outNorm = 0.3;
 };
 
-// Ganho maximo do retorno molhado (mix = 1) e curva do knob: mistura
-// em paralelo (o seco nunca abaixa, como o pot REVERB do Fender, que e
-// nivel de retorno) com taper ~audio: wet = kReverbMaxWetGain *
-// mix^1,5. Calibrado por medicao (docs/ciclo5-reverb.md): no maximo o
-// molhado sustentado fica abaixo do seco (nao lava o timbre) e a cauda
-// pos note-off e claramente audivel.
-constexpr double kReverbMaxWetGain = 0.62;
+// Ganho maximo do retorno molhado (mix = 1), mistura em paralelo com
+// taper ~audio: wet = kReverbMaxWetGain * mix^1,5. Recalibrado na v2
+// do tanque (decay mais longo acumula mais energia): ver
+// docs/reverb-v2.md. No maximo o molhado sustentado fica abaixo do
+// seco e a cauda longa e claramente audivel sem lavar o timbre.
+constexpr double kReverbMaxWetGain = 0.58;
 
 // ---------------------------------------------------------------- motor
 // Mono: 1 voz, prioridade da nota mais grave + single trigger (o original).
@@ -565,8 +667,17 @@ public:
         // Ate a v0.7 o polo era fixo (0,995/amostra): fc subia com o SR e
         // cortava os graves em 96/192 kHz (-2,4/-6,7 dB medidos em 65 Hz).
         dcPole = std::exp(-2.0 * kPi * 12.0 / sr);
-        // Acoplamento AC do external input: mesmo fc (~12 Hz), qualquer SR.
-        extHpCoeff = std::exp(-2.0 * kPi * 12.0 / sr);
+        // External input na taxa oversampled: acoplamento AC (~72 Hz,
+        // corta subgrave como os capacitores do pre), enfase de medios
+        // antes do clip e domada de agudos depois (carater overdrive).
+        extHp.highpass(130.0, 0.707, osSr);
+        extMidPre.peaking(650.0, 0.9, 1.5, osSr);
+        extMidPost.peaking(900.0, 0.75, 0.0, osSr);
+        extLp.lowpass(7000.0, 0.707, osSr);
+        // Banda do branco analogico e desvio grave do pink (circuito
+        // real nao e ideal nas extremas).
+        noiseWhiteLpCoeff = 1.0 - std::exp(-2.0 * kPi * 14000.0 / osSr);
+        noisePinkHpCoeff = std::exp(-2.0 * kPi * 28.0 / osSr);
         // Suavizacao das rodas (tau ~4 ms): degrau de CC1 (7 bits) e a
         // volta seca da pitch wheel viram rampa curta, sem lag perceptivel.
         wheelCoeff = 1.0 - std::exp(-1.0 / (0.004 * sr));
@@ -580,8 +691,8 @@ public:
         // maximo (o do branco e maior que 0,5 porque compensar sobe o
         // pico pre-ladder e a saturacao da entrada come parte do ganho):
         double srRatio = sr / 48000.0;
-        noiseWhiteComp = std::pow(srRatio, 0.68);
-        noisePinkComp = std::pow(srRatio, 0.062);
+        noiseWhiteComp = std::pow(srRatio, 0.55);
+        noisePinkComp = std::pow(srRatio, 0.10);
         // Reverb de mola: buffers/coeficientes p/ este sample rate
         // (atrasos em ms e RT60 constantes entre 44,1 e 192 kHz) e
         // suavizacao do knob REVERB (tau ~20 ms, sem zipper).
@@ -602,6 +713,8 @@ public:
             v.pink = {{0, 0, 0, 0, 0, 0, 0}};
             v.modPink = {{0, 0, 0, 0, 0, 0, 0}};
             v.modRed = 0.0;
+            v.noiseWhiteLp.reset();
+            v.noisePinkHpX = v.noisePinkHpY = 0.0;
             // Fases iniciais espalhadas (osciladores free-running: nunca
             // resetam ao tocar; unison/acordes nao somam em fase perfeita).
             for (int o = 0; o < 3; ++o) {
@@ -621,9 +734,11 @@ public:
         a440Gain = 0.0;
         feedbackSample = 0.0;
         extActivity = 0.0;
+        extCableHold = 0.0;
         overloadEnv = 0.0;
-        currentExtDrive = 0.0;
-        extHpX = extHpY = 0.0;
+        currentExtDriveOS = {{0, 0, 0, 0}};
+        prevExtRaw = 0.0;
+        extHp.reset(); extMidPre.reset(); extMidPost.reset(); extLp.reset();
         extVoiceIndex = -1;
         std::fill(firState.begin(), firState.end(), 0.0);
         firPos = 0;
@@ -775,8 +890,9 @@ public:
             v.ladder.reset();
         }
         feedbackSample = 0.0;
-        currentExtDrive = 0.0;
-        extHpX = extHpY = 0.0;
+        currentExtDriveOS = {{0, 0, 0, 0}};
+        prevExtRaw = 0.0;
+        extHp.reset(); extMidPre.reset(); extMidPost.reset(); extLp.reset();
         dcX = dcY = 0.0;
         std::fill(firState.begin(), firState.end(), 0.0);
         reverb.reset();  // CC120: nem a cauda da mola sobra
@@ -868,34 +984,43 @@ public:
         // feedback, e sinal externo de verdade o substitui sem somar os
         // dois. O drive e calculado uma vez (nao por voz) e entra so na
         // primeira voz ativa: no original ha um mixer/filtro/VCA so.
-        double extActivityTarget = std::min(1.0, std::abs(extInSample) * 200.0);
+        // Cabo "plugado": sinal externo presente despluga o feedback
+        // normalizado e continua desplugado por 2,5 s de silencio (no
+        // original, cabo plugado sem sinal tambem nao realimenta).
+        if (std::abs(extInSample) > 0.002) extCableHold = 2.5 * sr;
+        else if (extCableHold > 0.0) extCableHold -= 1.0;
+        double extActivityTarget = extCableHold > 0.0 ? 1.0 : 0.0;
         if (extActivityTarget > extActivity) extActivity = extActivityTarget;
         else extActivity += (extActivityTarget - extActivity)
                           * (1.0 - std::exp(-1.0 / (0.100 * sr)));
         double extRaw = extActivity * extInSample
-                      + (1.0 - extActivity) * feedbackSample;
-        // Acoplamento AC (~12 Hz): bloqueia DC da fonte externa e impede
-        // o laco de feedback de travar em DC saturado com ganho alto
-        // (sem ele, subir o ganho so fazia o som sumir no DC blocker).
-        double extSource = extHpCoeff * (extHpY + extRaw - extHpX);
-        extHpX = extRaw;
-        extHpY = extSource;
-        if (!std::isfinite(extSource)) { extSource = 0.0; extHpX = extHpY = 0.0; }
-        // Pre-amplificador: ganho alto com saturacao suave (teto tanh).
-        // O drive linear alimenta a lampada; o saturado entra no mixer.
-        double extLin = clampd(params.extLevel, 0.0, 1.0) * kExtGain * extSource;
-        double extDrive = kExtCeil * std::tanh(extLin / kExtCeil);
-        // Lampada OVERLOAD: envelope do drive linear depois do volume,
-        // antes do switch e da saturacao (responde com o switch
-        // desligado, como no original); release ~150 ms ("held for a
-        // suitable period").
-        double driveAbs = std::abs(extLin);
-        if (driveAbs > overloadEnv) overloadEnv = driveAbs;
-        else overloadEnv += (driveAbs - overloadEnv)
-                          * (1.0 - std::exp(-1.0 / (0.150 * sr)));
+                      + (1.0 - extActivity) * kExtFeedbackAtten * feedbackSample;
+        if (!std::isfinite(extRaw)) extRaw = 0.0;
+        // Caminho do original, por subamostra (fonte interpolada):
+        // AC coupling -> enfase de medios -> pre de microfone
+        // assimetrico -> knob linear -> amplificador de ganho 200
+        // assimetrico -> domada pos-clip. A lampada le o drive linear
+        // do amplificador (antes do switch): responde desligado.
+        double knob = clampd(params.extLevel, 0.0, 1.0);
+        for (int sIdx = 0; sIdx < kOversample; ++sIdx) {
+            double frac = (sIdx + 1.0) / kOversample;
+            double x = prevExtRaw + (extRaw - prevExtRaw) * frac;
+            x = extHp.process(x);
+            x = extMidPre.process(x);
+            x = asymClip(kExtPreGain * x, kExtPreCeilPos, kExtPreCeilNeg);
+            double ampIn = knob * kExtAmpGain * x;
+            double driveAbs = std::abs(ampIn);
+            if (driveAbs > overloadEnv) overloadEnv = driveAbs;
+            else overloadEnv += (driveAbs - overloadEnv)
+                              * (1.0 - std::exp(-1.0 / (0.150 * osSr)));
+            double y = asymClip(ampIn, kExtAmpCeilPos, kExtAmpCeilNeg);
+            y = extMidPost.process(y);
+            y = extLp.process(y);
+            currentExtDriveOS[(size_t)sIdx] = params.extOn ? y : 0.0;
+        }
+        prevExtRaw = extRaw;
         if (!std::isfinite(overloadEnv)) overloadEnv = 0.0;
         if (!std::isfinite(extActivity)) extActivity = 0.0;
-        currentExtDrive = params.extOn ? extDrive : 0.0;
         extVoiceIndex = -1;
         for (int i = 0; i < kMaxVoices; ++i)
             if (voices[(size_t)i].isActive() || voices[(size_t)i].gate) {
@@ -910,7 +1035,7 @@ public:
                 Voice& v = voices[(size_t)i];
                 if (v.isActive() || v.gate)
                     osSum += voiceSubsample(v, baseCents, wheelSq,
-                                            i == extVoiceIndex);
+                                            i == extVoiceIndex, s);
             }
             pushFir(osSum);
         }
@@ -1068,7 +1193,7 @@ private:
     }
 
     double voiceSubsample(Voice& v, double baseCents, double wheelSq,
-                          bool isExtVoice = false) {
+                          bool isExtVoice = false, int sub = 0) {
         const bool modOn = params.oscModOn || params.filterModOn;
         double osc3Sample = 0.0;
         bool osc3Ran = false;
@@ -1125,7 +1250,7 @@ private:
         if (params.noiseLevel > 0.0001)
             mix += params.noiseLevel * noiseSample(v);
         if (isExtVoice)
-            mix += currentExtDrive;  // external input/feedback (1 voz so)
+            mix += currentExtDriveOS[(size_t)sub];  // external/feedback (1 voz)
 
         // Saturacao emergente dos niveis do mixer (sem knob de drive):
         // 1 oscilador em 10/10 entra em ~0,5 na tanh (quase limpo [F5]);
@@ -1167,20 +1292,25 @@ private:
     }
 
     double noiseSample(Voice& v) {
-        // Ganho da fonte de ruido no mixer. Ate a v0.7 o noise em 10/10
-        // media RMS ~0,031 (branco, filtro aberto, volume 0,8) contra
-        // ~0,26 de um oscilador -- e ~0,011 no cutoff de fabrica (900 Hz):
-        // inaudivel nas condicoes provaveis de teste, com o switch e o
-        // volume do noise vindo desligados/zerados de fabrica (fiel ao
-        // original, mantido). O nivel absoluto noise vs. osciladores nao
-        // tem medicao em fonte primaria (docs/referencias-sonoras.md), e
-        // no original o noise em 10/10 e uma fonte plena do mixer,
-        // comparavel a um oscilador: +4 dB de calibracao (x1,6) nas duas
-        // cores, sem mexer em defaults nem no noise de modulacao.
-        constexpr double kNoiseGain = 1.6;
+        // Niveis do manual de servico: oscilador ~+1 dB e noise
+        // -5 +-3 dB na saida (5.8/5.27), ou seja noise ~6 dB abaixo de
+        // um oscilador em 10/10, com branco e rosa no MESMO nivel
+        // (um trim so p/ as duas cores). Antes da candidata: branco
+        // -10,4 dB e rosa -7,4 dB vs. serra (medido, filtro aberto).
+        // Curvas: branco com banda analogica (~14 kHz, sem o chiado
+        // digital ate o decimador); rosa Kellet com desvio do circuito
+        // nas extremas (grave contido ~28 Hz e agudo achatado com uma
+        // pitada do branco, como a rede RC real).
         double white = rand01() * 2.0 - 1.0;
-        if (!params.noisePink) return white * 0.7 * kNoiseGain * noiseWhiteComp;
-        return pinkSample(v.pink, white) * kNoiseGain * noisePinkComp;
+        if (!params.noisePink) {
+            double& st = v.noiseWhiteLp.y1;
+            st += noiseWhiteLpCoeff * (white - st);
+            return st * 2.05 * noiseWhiteComp;
+        }
+        double pink = pinkSample(v.pink, white) + 0.16 * white;
+        double hp = noisePinkHpCoeff * (v.noisePinkHpY + pink - v.noisePinkHpX);
+        v.noisePinkHpX = pink; v.noisePinkHpY = hp;
+        return hp * 1.85 * noisePinkComp;
     }
 
     // Noise da modulacao: pink quando WHITE esta selecionado no mixer,
@@ -1242,10 +1372,12 @@ private:
     double noiseWhiteComp = 1.0, noisePinkComp = 1.0;
     double feedbackSample = 0.0;
     double extActivity = 0.0;     // 0 = sem cabo (feedback), 1 = sinal externo
+    double extCableHold = 0.0;    // amostras restantes de "cabo plugado"
     double overloadEnv = 0.0;     // envelope do drive do external input
-    double currentExtDrive = 0.0; // drive saturado deste sample (0 se switch off)
-    double extHpCoeff = 0.99843;  // acoplamento AC ~12 Hz (prepare recalcula)
-    double extHpX = 0.0, extHpY = 0.0;  // estado do high-pass do external input
+    std::array<double, 4> currentExtDriveOS{{0, 0, 0, 0}};  // por subamostra
+    double prevExtRaw = 0.0;      // interpolacao da fonte p/ oversampling
+    Biquad extHp, extMidPre, extMidPost, extLp;  // condicionamento do pre
+    double noiseWhiteLpCoeff = 0.35, noisePinkHpCoeff = 0.999;
     int extVoiceIndex = -1;       // voz que recebe o external input
     double dcX = 0.0, dcY = 0.0;
     double a440Phase = 0.0, a440Gain = 0.0;  // tom de referencia (saida)

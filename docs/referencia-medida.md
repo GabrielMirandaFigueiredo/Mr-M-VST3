@@ -206,6 +206,27 @@ OVERLOAD: lente redonda escura com aro metálico, apagada quase preta
 (não LED vermelho aceso). PHONES: jack com aro prateado Ø ~14–16 mm
 e furo preto (Dora §5.2).
 
+### 2.5 Diagnóstico da reprovação das 8 opções (Gabriel, 27/12 20h00)
+
+"Nenhum está legal. Não está parecendo o switcher original." Causas,
+conferindo as 8 opções contra `4876`/`a1b1`/`8d8f`: (1) **perfil
+ondulado** — a geometria anterior suavizava a gangorra numa onda
+sinusoidal ("barra de sabão derretida"); o original é **planos retos**:
+braço pressionado plano, rampa diagonal reta, braço levantado plano,
+faces de extremidade verticais, cantos vivos. (2) **Câmera de perfil
+demais** — o sprite mostrava a lateral/underside da peça; na vista do
+painel a **face frontal domina** e o topo é uma faixa fina e clara.
+(3) **Espessura/altura exageradas** em relação à largura; instalado, o
+bloco é baixo (~2,5–3:1 largura:altura projetada). (4) Cor pastel
+lavada e luz mole sem aresta viva. Correção (opções v2, sem juízes —
+Gabriel julga): geometria refeita do zero em planos retos, degrau no
+meio, faixa de topo fina, sombra curta; variantes A (fiel frontal
+`4876`), B (degrau marcado da chave solta) e C (bloco + vão profundo
+do close `a1b1`) em `docs/switches-opcoes-v2-painel.png`, script
+`tools/switches_opcoes_v2.py`. Substitui a leitura de perfil de
+§2.1/§2.2 onde ela induzia suavização; medidas de crista/envelope
+seguem válidas.
+
 ## 3. MODE MONO/POLY/UNISON (APROVADO, congelado)
 
 Adição do Gabriel, sem original. **Não é on/off e não tem relevo de
@@ -601,3 +622,23 @@ certo (cores corrigidas em §8.2).
    15–25%, serigrafia correta e nítida em 0,65×–1,6×, plaqueta
    "Mr. M" + versão legível, hit exato nos 3 tamanhos, A/B entregue
    (novo × anterior × referência do Gabriel).
+
+### 2.6 Correção do Gabriel (27/12 20h03–20h07) — leitura definitiva do perfil
+
+As opções v2 foram reprovadas ("parece uma folha, não tem profundidade
+e perspectiva") e a leitura em Z/degrau com crista deslocada a 65–68%
+foi corrigida por ele: **não é um Z, é um V bem aberto e simétrico; o
+sulco da peça plástica fica exatamente no meio**. Desenho dele
+(`image-5adcf543.png`, verde × vermelho): **a peça é como metade de um
+círculo, com um triângulo de corte na parte superior** — fundo curvo,
+pontas laterais altas e arredondadas, sulco em V no centro. Ao atuar,
+a peça gira no pivô central: um braço desce, o outro sobe (_/ ↔ \_).
+Bloco retangular com degrau/rampa deslocada (desenho vermelho) está
+errado. Modelagem v3 em `tools/switches_opcoes_v3.py` (Blender, bloco
+3D com profundidade, câmera em perspectiva do painel), opções em
+`docs/switches-opcoes-v3-painel.png`, sem juízes — Gabriel julga.
+Detalhe (Gabriel 20h11, desenho `image-71c51b16.png`): o corte
+triangular tem dois catetos a partir do sulco central; em cada estado
+(ON ou OFF, espelhos) **um cateto fica em linha reta, paralelo ao
+solo/painel** (braço pressionado) e o outro sobe inclinado (braço
+levantado). Inclinação da peça = meio-ângulo do V.

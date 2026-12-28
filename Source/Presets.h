@@ -53,12 +53,13 @@ inline std::vector<Preset> factoryPresets() {
         p.description = juce::String::fromUTF8(f.description);
         for (int i = 0; i < 48; ++i)
             p.params[f.paramIds[i]] = f.paramValues[i];
-        // Ciclo 5: o banco de fabrica (gerado) ainda traz o legado
-        // "volumePhones"; ele NAO vira reverb. Traduz p/ reverbMix = 0
-        // (bypass exato: presets de fabrica soam como antes, e aplicar
-        // um deles zera um reverb que estivesse aberto).
+        // Banco v2 ja traz reverbMix (mola) por preset; legado
+        // "volumePhones" (se um dia voltar) NAO vira reverb. Preset
+        // sem reverbMix carrega com 0 = bypass exato, sem herdar o
+        // reverb que estivesse aberto.
         p.params.erase("volumePhones");
-        p.params["reverbMix"] = 0.0;
+        if (p.params.find("reverbMix") == p.params.end())
+            p.params["reverbMix"] = 0.0;
         p.isUser = false;
         out.push_back(std::move(p));
     }

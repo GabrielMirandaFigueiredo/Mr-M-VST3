@@ -980,18 +980,21 @@ int main() {
         double ov5 = ov;
         double r7 = feedbackRms(0.7, false, &pk, &ov);
         double r10 = feedbackRms(1.0, false, &pk, &ov);
-        check(r3 > r0 * 1.15 && r5 > r3 * 1.1 && r7 > r5 * 1.1
-                  && r10 > r7 * 1.08,
+        // Curva dos videos do truque LOW->EXT (v2, 27/12): 2-3 so
+        // engrossa, 5 e o sweet spot de punch, 7 overdrive claro e
+        // 10 forte -- sem o salto de volume da candidata rejeitada.
+        check(r3 > r0 * 1.02 && r3 < r0 * 1.20 && r5 > r3 * 1.03
+                  && r7 > r5 * 1.05 && r10 > r7 * 1.10,
               "ext feedback: RMS monotonico 0/3/5/7/10", r10 / r0);
-        check(r5 / r0 > 1.5, "ext feedback: obvio ja em 5/10 (razao RMS)",
-              r5 / r0);
-        check(r10 / r0 > 2.2 && pk <= 0.99,
+        check(r5 / r0 > 1.08 && r5 / r0 < 1.45,
+              "ext feedback: 5/10 punch sem explodir (razao RMS)", r5 / r0);
+        check(r10 / r0 > 1.55 && pk <= 0.99,
               "ext feedback: 10/10 forte, pico <= 0,99", pk);
-        check(ov5 >= 1.0, "ext feedback: OVERLOAD acende ate 5/10", ov5);
+        check(ov5 > 0.5, "ext feedback: OVERLOAD pisca perto de 5/10", ov5);
         double c0 = feedbackRms(0.0, true, &pk, &ov);
         double c5 = feedbackRms(0.5, true, &pk, &ov);
         double c10 = feedbackRms(1.0, true, &pk, &ov);
-        check(c5 > c0 * 1.3 && c10 > c5 * 1.1 && pk <= 0.99,
+        check(c5 > c0 * 1.03 && c10 > c5 * 1.05 && pk <= 0.99,
               "ext feedback filtro fechado: tambem satura", c10 / c0);
         // Switch off: girar o knob nao muda amostra nenhuma (so a lampada).
         Params off0; off0.driftCents = 0.0; off0.extOn = false; off0.extLevel = 0.0;
@@ -1040,8 +1043,9 @@ int main() {
               "ext roteado: switch off corta", 0.0);
         check(rms(extSine(0.5, 8000, false, true), 24000, 72000) < 0.005,
               "ext roteado: envelope gateia sem nota", 0.0);
-        // Grito controlado: sem oscilador, excitado e depois sem fonte,
-        // 10/10 auto-sustenta finito; 5/10 decai (sem latch de DC).
+        // Cabo plugado (original): excitado por fonte externa e depois
+        // em silencio, o feedback normalizado NAO volta de imediato --
+        // decai em 5/10 e em 10/10 (sem latch de DC nem uivo).
         auto selfSustain = [](double level) {
             Params p; p.driftCents = 0.0; p.oscLevel = {{0.0, 0.0, 0.0}};
             p.cutoffHz = 8000; p.contourOctaves = 0.0;
@@ -1059,8 +1063,8 @@ int main() {
             return fin && pk2 <= 0.99 ? std::sqrt(ss / 48000.0) : -1.0;
         };
         double scream = selfSustain(1.0);
-        check(scream > 0.05,
-              "ext feedback 10/10: auto-sustenta controlado", scream);
+        check(scream >= 0.0 && scream < 0.01,
+              "ext cabo plugado 10/10: decai sem fonte", scream);
         double decayed = selfSustain(0.5);
         check(decayed >= 0.0 && decayed < 0.01,
               "ext feedback 5/10: decai sem fonte (sem latch DC)", decayed);
@@ -1110,20 +1114,24 @@ int main() {
             }
             return a;
         };
-        auto wet = tailRender(1.0, 48000.0, 3.5);
+        auto wet = tailRender(1.0, 48000.0, 6.0);
         auto dry = tailRender(0.0, 48000.0, 3.5);
         double noteRms = rms(wet, 12000, 24000);
         double tailEarly = rms(wet, 28800, 40800);    // 0,60-0,85 s
         double tailMid = rms(wet, 72000, 84000);      // 1,50-1,75 s
         double tailLate = rms(wet, 144000, 156000);   // 3,00-3,25 s
+        double tailEnd = rms(wet, 240000, 264000);    // 5,00-5,50 s
         check(allFinite(wet) && peak(wet) <= 0.9901,
               "reverb max: finito, pico <= 0,99", peak(wet));
         check(tailEarly > 0.02 && tailEarly > 20.0 * rms(dry, 28800, 40800),
               "reverb max: cauda audivel apos note-off", tailEarly);
-        check(tailMid < tailEarly / 6.0 && tailMid > 0.0008,
-              "reverb: decay medio (cauda em 1,5 s)", tailMid);
-        check(tailLate < noteRms * 0.004,
-              "reverb: -48 dB ou mais em ~3 s (RT60 ~2,5 s)", tailLate);
+        // Tanque v2 (27/12/2026): decay mais longo (RT60 ~3,5-4 s).
+        check(tailMid < tailEarly / 2.5 && tailMid > 0.002,
+              "reverb v2: cauda viva em 1,5 s", tailMid);
+        check(tailLate > 0.0005 && tailLate < tailMid / 3.0,
+              "reverb v2: cauda audivel em 3 s, decaindo", tailLate);
+        check(tailEnd < noteRms * 0.004 && tailEnd < tailLate / 3.0,
+              "reverb v2: -48 dB ou mais em ~5 s (RT60 ~4 s)", tailEnd);
         check(rms(dry, 36000, 48000) < 0.002,
               "reverb 0: sem cauda apos note-off", rms(dry, 36000, 48000));
 
@@ -1266,6 +1274,77 @@ int main() {
             check(rms(b, 0, 12000) < 1e-4,
                   "reverb: CC120 limpa o tanque", rms(b, 0, 12000));
         }
+    }
+
+    {   // Candidata ext/noise (27/12/2026): comportamento do original.
+        // Noise: manual de servico 5.8/5.27 (osc ~+1 dB, noise -5 dB):
+        // branco e rosa ~6 dB abaixo de um oscilador, cores no mesmo
+        // nivel, rosa mais escuro que branco.
+        auto noiseRms = [](bool pink) {
+            Params p; p.oscLevel = {{0, 0, 0}}; p.noiseLevel = 1.0;
+            p.noisePink = pink; p.cutoffHz = 16000; p.resonance = 0.0;
+            p.contourOctaves = 0.0; p.driftCents = 0.0;
+            p.ampEnv = {0.003, 0.1, 1.0, 0.1};
+            auto a = play(p, 57, 4.0);
+            return rms(a, 24000, 192000);
+        };
+        Params oscP; oscP.oscLevel = {{1.0, 0, 0}}; oscP.rangeSemis = {{0, 0, 0}};
+        oscP.cutoffHz = 16000; oscP.resonance = 0.0; oscP.contourOctaves = 0.0;
+        oscP.driftCents = 0.0; oscP.ampEnv = {0.003, 0.1, 1.0, 0.1};
+        double oscR = rms(play(oscP, 57, 2.0), 24000, 96000);
+        double wDb = 20.0 * std::log10(noiseRms(false) / oscR);
+        double pDb = 20.0 * std::log10(noiseRms(true) / oscR);
+        check(wDb > -7.5 && wDb < -4.5, "noise branco ~-6 dB vs osc (manual)", wDb);
+        check(pDb > -7.5 && pDb < -4.5, "noise rosa ~-6 dB vs osc (manual)", pDb);
+        check(std::abs(wDb - pDb) < 1.0, "noise branco/rosa mesmo nivel", wDb - pDb);
+
+        // External: guitarra fraca (0,05) ganha nivel de fonte plena e
+        // satura progressivamente; lampada pisca na faixa musical.
+        auto extRender = [](double ext, double amp, double* lamp) {
+            Params p; p.oscLevel = {{0, 0, 0}}; p.cutoffHz = 12000;
+            p.resonance = 0.0; p.contourOctaves = 0.0; p.driftCents = 0.0;
+            p.ampEnv = {0.003, 0.1, 1.0, 0.1};
+            p.extOn = true; p.extLevel = ext;
+            Engine e; e.prepare(48000.0); e.setParams(p); e.noteOn(57, 0.9);
+            std::vector<float> a(96000);
+            for (size_t i = 0; i < a.size(); ++i)
+                a[i] = (float)e.processSample(
+                    amp * std::sin(2.0 * kPi * 220.0 * (double)i / 48000.0));
+            if (lamp) *lamp = e.overloadLevel();
+            return a;
+        };
+        double lampG5, lampG10;
+        double rG5 = rms(extRender(0.5, 0.05, &lampG5), 48000, 96000);
+        double rG10 = rms(extRender(1.0, 0.05, &lampG10), 48000, 96000);
+        check(rG5 > 0.07 && rG10 > 0.14, "ext guitarra: nivel de fonte plena", rG10);
+        check(lampG5 < 1.0 && lampG10 >= 1.0, "ext guitarra: lampada no topo do curso", lampG10);
+        // Assimetria: 2o harmonico presente (clip de transistor).
+        auto aLine = extRender(0.5, 0.7, nullptr);
+        auto harm = [&](double f) {
+            double re = 0, im = 0;
+            for (size_t i = 48000; i < 96000; ++i) {
+                double ph = 2.0 * kPi * f * (double)(i - 48000) / 48000.0;
+                re += aLine[i] * std::cos(ph); im -= aLine[i] * std::sin(ph);
+            }
+            return std::sqrt(re * re + im * im);
+        };
+        double h2 = harm(440.0) / std::max(1e-9, harm(220.0));
+        check(h2 > 0.02, "ext linha: harmonico par (assimetria)", h2);
+        // Feedback: RMS sobe com o knob sem colapsar, lampada acende.
+        auto fbRms = [](double ext, double* lamp) {
+            Params p; p.driftCents = 0.0; p.extOn = true; p.extLevel = ext;
+            Engine e; e.prepare(48000.0); e.setParams(p); e.noteOn(45, 0.9);
+            std::vector<float> a(144000);
+            for (auto& s2 : a) s2 = (float)e.processSample();
+            if (lamp) *lamp = e.overloadLevel();
+            return rms(a, 48000, 144000);
+        };
+        double lampFb;
+        double r0 = fbRms(0.0, nullptr), r5 = fbRms(0.5, nullptr);
+        double r10 = fbRms(1.0, &lampFb);
+        check(r5 > r0 * 1.08 && r5 < r0 * 1.45 && r10 > r5 * 1.2,
+              "feedback: overdrive progressivo (curva LOW)", r10 / r0);
+        check(lampFb >= 1.0, "feedback: lampada acende no topo", lampFb);
     }
     std::printf(failures ? "\n%d teste(s) falharam\n" : "\nTodos os testes passaram\n", failures);
     return failures ? 1 : 0;

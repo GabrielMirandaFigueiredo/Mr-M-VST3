@@ -1,7 +1,8 @@
 # Mr. M — presets de fábrica: referências e honestidade
 
-Banco em [`presets-fabrica.json`](presets-fabrica.json): **30 presets**
-(Bass 10, Lead 10, Keys/Pads 4, FX 6). Nomes evocativos, sem título de
+Banco em [`presets-fabrica.json`](presets-fabrica.json): **130 presets**
+(Bass 25, Lead 30, Keys/Pads 25, Arp/Pluck 15, Percussion 12, FX 23;
+lista completa em [`presets-v2-lista.md`](presets-v2-lista.md)). Nomes evocativos, sem título de
 música/artista no nome do preset; a referência vai no campo `reference`
 do JSON e nesta página. **Nenhum valor é folha de patch oficial** — são
 receitas desenhadas para os parâmetros reais do Mr. M

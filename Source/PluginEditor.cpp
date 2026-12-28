@@ -589,7 +589,10 @@ bool PanelSwitch::hitTest(int x, int y) {
 void PanelSwitch::paintButton(Graphics& g, bool highlighted, bool) {
     // Sprite 3D gangorra (Vera, ciclo 5 final; Dora §12): alavanca
     // dobrada com crista transversal deslocada e vao sob a ponta
-    // levantada. Contrato de frames: frame 0 = primeira ponta
+    // levantada. Horizontais = Opcao A aprovada por Gabriel em
+    // 27/12/2026 (WHITE/PINK girado, mesmo desenho/angulo, tamanho
+    // original; tools/switches_opcao_a.py deriva o _h do _v).
+    // Contrato de frames: frame 0 = primeira ponta
     // LEVANTADA (esquerda no horizontal, superior no vertical),
     // frame 1 = segunda levantada (direita/inferior). Bounds =
     // quadro destino (90x42 / 42x90, ver placeSwitch): corpo
@@ -924,10 +927,10 @@ MrMEditor::MrMEditor(MrMProcessor& p)
               [this] { exportPreset(); });
     barButton(importPresetButton, "barImport", "Importar",
               [this] { importPreset(); });
-    barButton(updateButton, "barUpdate", String::fromUTF8("Verificar atualiza\u00e7\u00f5es"),
+    barButton(updateButton, "barUpdate", "Check for Updates",
               [this] { checkForUpdates(); });
     updateButton.setTooltip(String::fromUTF8(
-        "Verifica se ha uma versao nova no GitHub (so ao clicar)"));
+        "Check GitHub for a new version (only when clicked)"));
 
     refreshPresetLists();
     restorePresetIdentity();
@@ -1693,7 +1696,7 @@ void MrMEditor::paintPanel(Graphics& g) {
                     118.0f, Colours::black.withAlpha(0.55f));
         drawMrMLogo(g, Point<float>(cx - 59.0f, cy - 32.0f),
                     118.0f, Colour(0xffd9cdb4).withAlpha(0.84f));
-        auto versionText = String::fromUTF8("Vers\u00e3o: ")
+        auto versionText = String("Version: ")
                          + JucePlugin_VersionString;
         auto vf = font(15.0f);
         vf.setExtraKerningFactor(0.10f);
@@ -1891,7 +1894,7 @@ void MrMEditor::savePresetDialog() {
             if (safe == nullptr || result != 1) return;
             if (name.isEmpty()) {
                 safe->showInfoDialog("Salvar preset",
-                                     String::fromUTF8("Dê um nome ao preset."));
+                                     String::fromUTF8("Give the preset a name."));
                 return;
             }
             auto preset = mrm::presets::captureCurrent(
@@ -1901,7 +1904,7 @@ void MrMEditor::savePresetDialog() {
             if (file == File()) {
                 safe->showInfoDialog(
                     "Salvar preset",
-                    String::fromUTF8("Não consegui salvar em:\n")
+                    String::fromUTF8("Could not save to:\n")
                         + directory.getFullPathName());
                 return;
             }
@@ -1943,7 +1946,7 @@ void MrMEditor::deletePresetDialog() {
             }
             safe->showInfoDialog(
                 "Excluir preset",
-                String::fromUTF8("Não consegui excluir o arquivo do preset."));
+                String::fromUTF8("Could not delete the preset file."));
         }));
 }
 
@@ -1972,7 +1975,7 @@ void MrMEditor::exportPreset() {
             if (!file.replaceWithText(mrm::presets::presetToJson(preset)))
                 safe->showInfoDialog(
                     "Exportar preset",
-                    String::fromUTF8("Não consegui escrever:\n")
+                    String::fromUTF8("Could not write:\n")
                         + file.getFullPathName());
         });
 }
@@ -2001,7 +2004,7 @@ void MrMEditor::importPreset() {
             if (!parsed.has_value() || known == 0) {
                 safe->showInfoDialog(
                     "Importar preset",
-                    String::fromUTF8("Arquivo inválido: não é um preset "
+                    String::fromUTF8("Invalid file: not a preset "
                                      "do Mr. M (.mrmpreset/.json)."));
                 return;
             }
@@ -2018,7 +2021,7 @@ void MrMEditor::importPreset() {
             if (saved == File()) {
                 safe->showInfoDialog(
                     "Importar preset",
-                    String::fromUTF8("Não consegui salvar em:\n")
+                    String::fromUTF8("Could not save to:\n")
                         + directory.getFullPathName());
                 return;
             }
@@ -2053,16 +2056,16 @@ mrm::update::Platform currentPlatform() {
 String platformInstallWarning() {
 #if JUCE_WINDOWS
     return String::fromUTF8(
-        "O Windows vai pedir confirmação de administrador (UAC) ao abrir "
-        "o instalador.");
+        "Windows will ask for administrator confirmation (UAC) when "
+        "opening the installer.");
 #elif JUCE_MAC
     return String::fromUTF8(
-        "O instalador do sistema (macOS) vai abrir e pode pedir sua senha "
-        "de administrador.");
+        "The system installer (macOS) will open and may ask for your "
+        "administrator password.");
 #elif JUCE_LINUX
     return String::fromUTF8(
-        "O gerenciador de pacotes vai abrir o .deb e pedir sua senha de "
-        "administrador.");
+        "The package manager will open the .deb and ask for your "
+        "administrator password.");
 #else
     return {};
 #endif
@@ -2212,7 +2215,7 @@ String httpDownload(const String& url, const File& target,
     target.deleteFile();
     std::unique_ptr<FileOutputStream> out(target.createOutputStream());
     if (out == nullptr || !out->openedOk())
-        return String::fromUTF8("Não consegui escrever em:\n")
+        return String::fromUTF8("Could not write to:\n")
              + target.getFullPathName();
 #if JUCE_LINUX
     CurlTransfer transfer;
@@ -2277,14 +2280,14 @@ struct InstallerDownload : public ThreadWithProgressWindow {
 
     explicit InstallerDownload(mrm::update::Asset a)
         : ThreadWithProgressWindow(
-              String::fromUTF8("Baixando atualização..."), true, true),
+              String("Downloading update..."), true, true),
           asset(std::move(a)) {
         target = File::getSpecialLocation(File::tempDirectory)
                      .getChildFile(asset.name);
     }
 
     void run() override {
-        setStatusMessage(String::fromUTF8("Baixando ") + asset.name + "...");
+        setStatusMessage(String("Downloading ") + asset.name + "...");
         error = httpDownload(
             asset.downloadUrl, target, asset.sizeBytes,
             [this](double fraction) { setProgress(fraction); },
@@ -2337,17 +2340,17 @@ void MrMEditor::checkForUpdates() {
                 safe->showInfoDialog(
                     "Check for Updates",
                     String::fromUTF8(
-                        "Não foi possível verificar agora (sem conexão ou "
-                        "GitHub indisponível")
+                        "Could not check right now (no connection or "
+                        "GitHub unavailable")
                     + (status != 0 ? ", HTTP " + String(status) : String())
-                    + String::fromUTF8("). Nenhuma alteração foi feita."));
+                    + String::fromUTF8("). Nothing was changed."));
                 return;
             }
             if (!mrm::update::isUpdateAvailable(JucePlugin_VersionString,
                                                 release->tag)) {
                 safe->showInfoDialog(
                     "Check for Updates",
-                    String::fromUTF8("Você já está na versão mais recente (")
+                    String::fromUTF8("You are already on the latest version (")
                         + JucePlugin_VersionString + ").");
                 return;
             }
@@ -2358,16 +2361,16 @@ void MrMEditor::checkForUpdates() {
 
 void MrMEditor::showUpdateDialog(const mrm::update::Release& release) {
     auto asset = mrm::update::chooseAsset(release, currentPlatform());
-    String message = String::fromUTF8("Versão atual: ")
+    String message = String("Current version: ")
                    + JucePlugin_VersionString
-                   + String::fromUTF8("\nNova versão: ")
+                   + String("\nNew version: ")
                    + String::fromUTF8(release.tag.c_str());
     auto notes = mrm::update::summarizeNotes(release.notes);
     if (!notes.empty())
-        message += String::fromUTF8("\n\nNovidades:\n")
+        message += String::fromUTF8("\n\nWhat's new:\n")
                  + String::fromUTF8(notes.c_str());
     if (asset.has_value()) {
-        message += String::fromUTF8("\n\nBaixar e instalar agora? ")
+        message += String("\n\nDownload and install now? ")
                  + platformInstallWarning();
         if (asset->sizeBytes > 0)
             message += String::fromUTF8("\nDownload: ")
@@ -2375,18 +2378,18 @@ void MrMEditor::showUpdateDialog(const mrm::update::Release& release) {
                      + " MB (" + String::fromUTF8(asset->name.c_str()) + ").";
     } else {
         message += String::fromUTF8(
-            "\n\nEsta release não traz instalador p/ este sistema. "
-            "Você pode abrir a página da release no navegador.");
+            "\n\nThis release has no installer for this system. "
+            "You can open the release page in your browser.");
     }
     auto* dialog = new AlertWindow(
-        String::fromUTF8("Nova versão disponível"), message,
+        String("New version available"), message,
         AlertWindow::InfoIcon, this);
     if (asset.has_value())
-        dialog->addButton("Baixar e instalar", 1,
+        dialog->addButton("Download and install", 1,
                           KeyPress(KeyPress::returnKey));
     else
-        dialog->addButton(String::fromUTF8("Abrir página da release"), 2);
-    dialog->addButton(String::fromUTF8("Agora não"), 0,
+        dialog->addButton(String("Open release page"), 2);
+    dialog->addButton(String("Not now"), 0,
                       KeyPress(KeyPress::escapeKey));
     SafePointer<MrMEditor> safe(this);
     dialog->enterModalState(
@@ -2413,8 +2416,8 @@ void MrMEditor::downloadAndLaunchInstaller(const mrm::update::Asset& asset,
     (void)tag;
     if (!mrm::update::isAllowedDownloadUrl(asset.downloadUrl)) {
         showInfoDialog("Check for Updates",
-                       String::fromUTF8("URL de download fora do "
-                                        "repositório oficial — recusado."));
+                       String::fromUTF8("Download URL outside the "
+                                        "official repository - refused."));
         return;
     }
     auto* download = new InstallerDownload(asset);
@@ -2428,17 +2431,17 @@ void MrMEditor::downloadAndLaunchInstaller(const mrm::update::Asset& asset,
         if (!target.startAsProcess()) {
             safe->showInfoDialog(
                 "Check for Updates",
-                String::fromUTF8("Baixei o instalador, mas não consegui "
-                                 "abri-lo automaticamente:\n")
+                String::fromUTF8("Downloaded the installer, but could not "
+                                 "open it automatically:\n")
                     + target.getFullPathName());
             return;
         }
         safe->showInfoDialog(
             "Check for Updates",
             String::fromUTF8(
-                "Atualização baixada e instalador iniciado. Feche a DAW para "
-                "concluir a instalação e reabra o plugin para aplicar as "
-                "atualizações."));
+                "Update downloaded and installer started. Close your DAW to "
+                "finish installing, then reopen the plugin to apply the "
+                "update."));
     };
     download->launchThread();  // janela de progresso modal, cancelavel
 }

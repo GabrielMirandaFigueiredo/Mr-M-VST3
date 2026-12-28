@@ -189,7 +189,34 @@ int main() {
 
     // ---------- presets de fabrica: faixas + render medido ----------
     auto factory = presets::factoryPresets();
-    check(factory.size() == 30, "presets: 30 de fabrica", (double)factory.size());
+    check(factory.size() == 130, "presets: 130 de fabrica", (double)factory.size());
+    {
+        // Menu por categoria pressupoe categorias contiguas e nomes unicos;
+        // reverbMix de fabrica tem de sobreviver (mola nao pode zerar).
+        std::vector<String> seenCategories, seenNames;
+        bool contiguous = true, unique = true, reverbKept = false;
+        String last;
+        for (const auto& preset : factory) {
+            if (preset.category != last) {
+                if (std::find(seenCategories.begin(), seenCategories.end(),
+                              preset.category) != seenCategories.end())
+                    contiguous = false;
+                seenCategories.push_back(preset.category);
+                last = preset.category;
+            }
+            if (std::find(seenNames.begin(), seenNames.end(), preset.name)
+                != seenNames.end())
+                unique = false;
+            seenNames.push_back(preset.name);
+            auto it = preset.params.find("reverbMix");
+            if (it != preset.params.end() && it->second > 0.1)
+                reverbKept = true;
+            if (preset.params.count("volumePhones") != 0)
+                unique = false;
+        }
+        check(contiguous && unique && reverbKept,
+              "presets: categorias contiguas, nomes unicos, reverbMix preservado");
+    }
     double worstPeak = 0, quietestRms = 1e9;
     String quietestName;
     for (const auto& preset : factory) {

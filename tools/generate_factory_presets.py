@@ -37,7 +37,7 @@ def main() -> None:
         "",
         "// GERADO por tools/generate_factory_presets.py a partir de",
         "// docs/presets-fabrica.json -- nao edite na mao; edite o JSON e",
-        "// rode o gerador. Banco de fabrica embutido no binario (30 presets,",
+        f"// rode o gerador. Banco de fabrica embutido no binario ({len(presets)} presets,",
         "// todos os 48 IDs do APVTS; choices/bools como numero).",
         "",
         "namespace mrm::factory {",

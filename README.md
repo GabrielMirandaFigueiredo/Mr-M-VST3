@@ -1,5 +1,13 @@
 # Mr. M — manual do plugin
 
+<p align="center"><img src="docs/logo/logo-opcao1.svg" width="180" alt="Yaguareté Audio"></p>
+
+<p align="center">
+  <a href="https://gabrielmirandafigueiredo.github.io/Mr-M-VST3/"><img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_DOWNLOAD-Mr._M_v0.7.3-e07b2a?style=for-the-badge" alt="Download" height="48"></a>
+</p>
+
+<p align="center"><b><a href="https://gabrielmirandafigueiredo.github.io/Mr-M-VST3/">⬇️ Baixar o Mr. M (Windows, Linux e Mac)</a></b></p>
+
 ![Painel do Mr. M](docs/images/painel.svg)
 
 O **Mr. M**, da **Yaguareté Audio**, é um sintetizador virtual
@@ -51,6 +59,7 @@ valores padrão fiéis ao comportamento clássico.
 - [MIDI e automação](#midi-e-automação)
 - [Compilar do código-fonte](#compilar-do-código-fonte)
 - [Estrutura do projeto](#estrutura-do-projeto)
+- [Contribuições](#contribuições)
 - [Ressalvas honestas](#ressalvas-honestas)
 
 ## Instalação (Windows, Linux e Mac)
@@ -205,21 +214,27 @@ Cada fonte tem **VOLUME** (0–10) e switch **ON**:
   plugin (no REAPER, envie o áudio de outra track para os canais de
   entrada da track do Mr. M) para esse áudio passar pelo filtro e pelo
   envelope de volume, junto com os osciladores: em 1–3 ele entra
-  limpo, de 3 para cima o pré satura progressivamente e em 10 está
-  bem distorcido. **Sem sinal externo**, a entrada recebe de volta a
-  própria saída do plugin (feedback, o truque clássico do cabo de
-  saída para a entrada): subir o volume engorda e satura o som de
-  forma óbvia já no meio do curso (3 = encorpa, 5 = saturação clara,
-  7–10 = grito controlado, podendo auto-sustentar com o filtro
-  aberto) — baixe o VOLUME principal se começar a apitar.
+  limpo, de 3 para cima o pré de microfone satura progressivamente
+  (clip assimétrico, com empurrão de médios, como um overdrive) e em
+  10 está bem distorcido. **Sem sinal externo**, a entrada recebe de
+  volta a própria saída do plugin na escala da saída LOW (feedback, o
+  truque clássico do cabo de saída para a entrada, como demonstrado
+  nos vídeos do equipamento original): o overload é progressivo, sem
+  salto de volume — 3 = encorpa um pouco, 5 = saturação clara com a
+  lâmpada piscando nos ataques, 7–10 = grito controlado, podendo
+  auto-sustentar com o filtro aberto. Com o VOLUME principal até ~6 a
+  faixa fica musical; acima disso o extremo trava mais cedo.
 - **OVERLOAD** (lampadinha) — acende quando o nível do caminho externo
   (depois do volume, antes do switch) passa do limiar, indicando que
   o pré-amplificador está entrando em saturação. Suba o volume até ela
   piscar nos picos para achar o ponto de sujeira. Não é medidor de
   saída.
 - **NOISE VOLUME** + switch + seletor **WHITE/PINK** — gerador de
-  ruído branco (brilhante) ou rosa (mais grave, -3 dB/oitava), para
-  vento, percussão, sopro e como fonte de modulação.
+  ruído branco (brilhante) ou rosa (mais grave, -3 dB/oitava), nos
+  níveis do manual de serviço do original (branco e rosa no mesmo
+  nível, cerca de 6 dB abaixo de um oscilador em 10/10), para vento,
+  percussão, sopro e como fonte de modulação (na modulação, WHITE
+  usa rosa e PINK usa o ruído vermelho, como no circuito original).
 
 ### Modifiers
 
@@ -271,15 +286,16 @@ de baixo):
   instrumentos. Ele respeita POWER, MAIN OUTPUT e o VOLUME principal:
   com qualquer um desligado/zerado, silêncio.
 - **REVERB** (knob de baixo) — reverb de mola tipo tanque de
-  amplificador (3 molas, drip/chirp metálico nos ataques, cauda de
-  ~2,5 s), adição do Mr. M no lugar do VOLUME do PHONES do original.
+  amplificador (4 molas, drip/chirp metálico natural nos ataques,
+  cauda longa de ~3,5–4 s), adição do Mr. M no lugar do VOLUME do
+  PHONES do original.
   Em **0 é bypass exato** (padrão: som idêntico ao de antes do
   reverb, amostra a amostra); suba para ambiência discreta (3–5 na
   escala) ou efeito cheio (8–10). O retorno soma sem abaixar o seco,
   como o pot de retorno de um tanque; POWER/MAIN OUTPUT desligados
-  silenciam também a cauda. Presets de fábrica e estados antigos
-  (de quando o knob era o VOLUME do PHONES) carregam com reverb em
-  0 — abra o knob depois de carregar, se quiser. O jack **PHONES**
+  silenciam também a cauda. Muitos presets de fábrica já trazem o
+  reverb aberto na medida do som; estados antigos (de quando o knob
+  era o VOLUME do PHONES) carregam com reverb em 0. O jack **PHONES**
   ao lado continua decorativo, como os jacks de footswitch: não
   altera a saída renderizada.
 - **POWER** (switch vertical preto + piloto vermelho) — desliga o
@@ -318,7 +334,7 @@ standalone):
 
 - **`<` / `>`** — preset anterior/próximo.
 - **Nome do preset** — clique para escolher por categoria (Bass, Lead,
-  Keys/Pads, FX e **Meus presets**). Passar o mouse mostra a referência
+  Keys/Pads, Arp/Pluck, Percussion, FX e **Meus presets**). Passar o mouse mostra a referência
   e a descrição do preset atual. Se você mexer em qualquer knob depois
   de carregar, o nome ganha um **`*`** (modificado, ainda não salvo).
 - **Salvar** — salva o som atual como preset seu, com o nome que você
@@ -340,48 +356,21 @@ bloco seguinte. As rodas pitch/mod **não** fazem parte do preset (não
 são parâmetros): presets com vibrato já vêm com o oscilador 3 pronto em
 `LO` e pedem para você subir a roda **MOD.**
 
-### Presets de fábrica (30)
+### Presets de fábrica (130)
 
-Receitas desenhadas para os parâmetros do Mr. M a partir das referências
-abaixo — nenhum valor é folha de patch oficial. Os presets não trazem
-reverb aberto (carregar um preset de fábrica zera o knob REVERB);
-efeitos de disco (chorus, compressão) não estão incluídos. Detalhes e fontes em
-[`docs/presets-referencias.md`](docs/presets-referencias.md); o banco
-editável é [`docs/presets-fabrica.json`](docs/presets-fabrica.json)
+**130 presets** em seis categorias — **Bass** (25), **Lead** (30),
+**Keys/Pads** (25), **Arp/Pluck** (15), **Percussion** (12) e **FX**
+(23) — receitas desenhadas para os parâmetros do Mr. M a partir de
+sons clássicos de discos e receitas de síntese (Moroder, Gary Numan,
+Stevie Wonder, Jarre, Kraftwerk, Genesis, Wendy Carlos e outros),
+usando Poly/Unison, reverb de mola, feedback/external e noise onde o
+som pede. Nenhum valor é folha de patch oficial e efeitos de disco
+(chorus, compressão) não estão incluídos. Lista completa, com
+referência e descrição de cada preset, em
+[`docs/presets-v2-lista.md`](docs/presets-v2-lista.md); detalhes e
+fontes em [`docs/presets-referencias.md`](docs/presets-referencias.md);
+o banco editável é [`docs/presets-fabrica.json`](docs/presets-fabrica.json)
 (embutido no binário na compilação).
-
-| Categoria | Preset | Referência |
-|---|---|---|
-| Bass | Funk Lantern Bass | Parliament — 'Flash Light' (1977), Bernie Worrell |
-| Bass | Reptile Groove Bass | Herbie Hancock — 'Chameleon' (1973) |
-| Bass | Night Thrill Bass | Michael Jackson — 'Thriller' (1982), prog. Anthony Marinelli |
-| Bass | Reggae Boogie Bass | Stevie Wonder — 'Boogie On Reggae Woman' (1974) |
-| Bass | Birthday Wish Bass | Stevie Wonder — 'I Wish' (1976) |
-| Bass | Holiday Pop Bass | Madonna — 'Holiday' (1983) |
-| Bass | Disco Octave Bass | ABBA — 'Gimme! Gimme! Gimme!' (1979) e disco europeia |
-| Bass | Autobahn Motor Bass | Kraftwerk — 'Autobahn' (1974) |
-| Bass | Catherine Bass | Rick Wakeman — 'Catherine of Aragon' (1973) |
-| Bass | Sub Sine Bass | Receita clássica: filtro auto-oscilante (manual do Mr. M) |
-| Lead | Lucky Lead | Emerson, Lake & Palmer — 'Lucky Man' (1970), Keith Emerson |
-| Lead | Diamond Horn | Pink Floyd — 'Shine On You Crazy Diamond' (1975), Richard Wright |
-| Lead | Hammer Guitar Lead | Jan Hammer (Mahavishnu/Jeff Beck, anos 70) |
-| Lead | Wakeman Prog Lead | Rick Wakeman — Yes / solo (anos 70) |
-| Lead | Beginning Lead | ELP — 'From the Beginning' (1972), Keith Emerson |
-| Lead | Axel Saw Lead | Harold Faltermeyer — 'Axel F' (1984) |
-| Lead | G-Funk Whistle Lead | Dr. Dre — 'Nuthin' but a G Thang' (1992) e funk da Costa Oeste |
-| Lead | Tom Sweep Lead | Rush — 'Tom Sawyer' (1981), Geddy Lee |
-| Lead | Birdland Lead | Weather Report — 'Birdland' (1977), Joe Zawinul |
-| Lead | Machine Sweep | Pink Floyd — 'Welcome to the Machine' (1975) |
-| Keys/Pads | Warm Brass Poly | Receita clássica de brass (Sound On Sound, Synth Secrets) |
-| Keys/Pads | String Machine Pad | Cordas analógicas anos 70 (ARP String Ensemble e afins) |
-| Keys/Pads | Flute Organ Keys | Órgão/flauta eletrônica genérica anos 70 |
-| Keys/Pads | Synthwave Unison Pad | Synthwave moderno (receita do manual do Mr. M) |
-| FX | Monster Growl | Michael Jackson — 'Thriller' (1982), Anthony Marinelli |
-| FX | Marimba Pluck | Michael Jackson — 'Thriller' outro (1982), Anthony Marinelli |
-| FX | Wind Noise | Receita clássica de vento (ruído + filtro) |
-| FX | Laser Zap | Efeito sci-fi clássico (auto-oscilação + contour) |
-| FX | Feedback Growl | Truque clássico saída→entrada (manual do Mr. M) |
-| FX | Robot Mod FX | Modulação em faixa de áudio (osc 3 livre) |
 
 ## Atualizações (Check for Updates)
 
@@ -590,6 +579,30 @@ acabamento fino a 300% de zoom e incertezas sonoras documentadas em
 `docs/ciclo-4-agente-10.md`. A comparação sonora foi feita por
 especificações publicadas e medições — ninguém "ouviu" como humano; o
 julgamento final de timbre é de ouvido, na DAW.
+
+## Contribuições
+
+Qualquer pessoa pode propor melhorias ao Mr. M:
+
+- **Sugestões e problemas** — abra uma
+  [issue](https://github.com/GabrielMirandaFigueiredo/Mr-M-VST3/issues/new/choose)
+  (há modelos para sugestão de melhoria e relato de bug).
+- **Código** — envie um
+  [pull request](https://github.com/GabrielMirandaFigueiredo/Mr-M-VST3/pulls);
+  ele só entra no projeto depois de revisado e aprovado pelo mantenedor.
+
+Se o Mr. M te ajudou a fazer música, considere apoiar o desenvolvimento —
+cada contribuição ajuda a manter os plugins da Yaguareté Audio gratuitos.
+Fora do Brasil, o apoio via PayPal (dólar e outras moedas) entra em breve.
+
+**Do Brasil? Apoie via Pix** — escaneie o QR code ou use o Pix copia e cola:
+
+<p align="center"><img src="docs/images/pix-qr.svg" width="200" alt="QR code Pix para apoiar a Yaguareté Audio"></p>
+
+```
+00020126580014BR.GOV.BCB.PIX0136cb772a46-046a-4ef5-b193-8740e7a0aba25204000053039865802BR5925Gabriel Miranda Figueired6009SAO PAULO621405102S5ACghTRP63045F11
+```
+
 
 ## Ressalvas honestas
 

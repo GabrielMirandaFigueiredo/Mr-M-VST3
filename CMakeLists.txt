@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(MrM VERSION 0.7.2 LANGUAGES C CXX)
+project(MrM VERSION 0.7.3 LANGUAGES C CXX)
 
 # Fonte unica da versao: o workflow de instaladores pode ler
 # build/version.txt em vez de duplicar o numero em MRM_VERSION.
