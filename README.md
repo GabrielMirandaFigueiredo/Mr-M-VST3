@@ -1,6 +1,6 @@
 # Mr. M — manual do plugin
 
-<p align="center"><img src="docs/logo/logo-opcao1.svg" width="180" alt="Yaguareté Audio"></p>
+<p align="center"><img src="docs/logo/logo-opcao1.svg?v=2" width="180" alt="Yaguareté Audio"></p>
 
 <p align="center">
   <a href="https://gabrielmirandafigueiredo.github.io/Mr-M-VST3/"><img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_DOWNLOAD-Mr._M_v0.7.3-e07b2a?style=for-the-badge" alt="Download" height="48"></a>
